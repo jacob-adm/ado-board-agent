@@ -4,12 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ado-board-agent"
-description = "Run any coding agent from Azure DevOps Boards cards, through the REST API."
+description = "Runs any coding agent from Azure DevOps Boards cards, through the REST API."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.9"
 dynamic = ["version"]
+
+[project.urls]
+Homepage = "https://github.com/jacob-adm/ado-board-agent"
 
 [project.scripts]
 ado-board-agent = "ado_board_agent.cli:main"
