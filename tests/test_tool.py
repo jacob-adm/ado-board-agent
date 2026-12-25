@@ -202,6 +202,39 @@ class TestNoFalseFinish(Case):
         w.finish(n)
         self.assertEqual(self.field(n, "State"), "Closed")
 
+    def test_finishing_twice_says_so_and_changes_nothing(self):
+        n, w = self.azure("completed", True)
+        w.finish(n)
+        writes = len(self.ado.writes)
+        message = self.stops(3, w.finish, n)
+        self.assertIn("already finished", message)
+        self.assertNotIn("released", message)
+        self.assertEqual(len(self.ado.writes), writes)
+
+    def test_a_card_that_the_merge_has_closed_is_still_finished(self):
+        n, w = self.azure("completed", True)
+        self.ado.cards[n]["fields"]["System.State"] = "Closed"
+        w.finish(n)
+        self.assertEqual((self.field(n, "State"), self.field(n, "Tags")), ("Closed", ""))
+        self.assertIn("pull request is merged", self.comments(n))
+
+    def test_a_closed_card_with_an_unchecked_commit_is_opened_again(self):
+        n, w = self.azure("completed", False)
+        self.ado.cards[n]["fields"]["System.State"] = "Closed"
+        self.stops(4, w.finish, n)
+        self.assertEqual((self.field(n, "State"), self.field(n, "Tags")), ("New", "agent-blocked"))
+
+    def test_a_commit_that_resolves_a_conflict_can_be_reported_again(self):
+        n, w = self.azure("active", True)
+        first, tree = w.record(n)["commit"], w.record(n)["worktree"]
+        git("commit", "-q", "--allow-empty", "-m", "resolve the conflict", cwd=tree)
+        second = w.report(n)["commit"]
+        self.assertNotEqual(first, second)
+        self.assertEqual(len(self.ado.prs), 1)
+        self.ado.prs[1].update(status="completed", lastMergeSourceCommit={"commitId": second})
+        w.finish(n)
+        self.assertEqual(self.field(n, "State"), "Closed")
+
     def test_azure_repos_commit_added_after_the_checks_is_not_finished(self):
         n, w = self.azure("completed", False)
         self.stops(4, w.finish, n)
@@ -214,6 +247,20 @@ class TestNoFalseFinish(Case):
         self.ado.prs[1]["status"] = "abandoned"
         self.stops(4, w.finish, n)
         self.assertEqual(self.field(n, "Tags"), "agent-blocked")
+
+
+    def test_other_hosts_finish_when_open_pr_refuses_a_second_time(self):
+        n, w = self.ado.add(), self.worker()
+        w.claim(n)
+        w.run(n)
+        w.report(n)
+        git("commit", "-q", "--allow-empty", "-m", "resolve the conflict", cwd=w.record(n)["worktree"])
+        second = self.worker(open_pr=[PY, "-c", "raise SystemExit('already exists: https://example.invalid/pr/1')"])
+        self.assertIn("open_pr failed", self.stops(1, second.report, n))
+        commit = git("rev-parse", "HEAD", cwd=w.record(n)["worktree"]).strip()
+        self.assertIn(commit, git("ls-remote", str(self.folder / "remote.git"), cwd=self.root))
+        second.finish(n)
+        self.assertEqual(self.field(n, "State"), "Closed")
 
 
 class TestAgent(Case):

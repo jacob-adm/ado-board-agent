@@ -170,6 +170,8 @@ class Worker:
         """The card and its record, if this clone's claim still stands."""
         record, card = self.record(number), self.boards.card(number)
         if not self.has(card, "claimed_tag"):
+            if record["step"] == "finished":
+                raise Stop(f"card {number} is already finished", NOTHING)
             raise Stop(f"card {number} no longer has the tag {self.config['claimed_tag']}: somebody released it", NOTHING)
         return card, record
 

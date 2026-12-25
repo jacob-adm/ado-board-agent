@@ -3,7 +3,7 @@ import json
 import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 PROCESSES = {
     "Basic": ("Issue", [("To Do", "Proposed"), ("Doing", "InProgress"), ("Done", "Completed")]),
@@ -35,7 +35,8 @@ class FakeAdo:
                     self.end_headers()
                     return
                 with fake.lock:
-                    status, answer = fake.answer(self.command, unquote(urlsplit(self.path).path), body)
+                    status, answer = fake.answer(self.command, unquote(urlsplit(self.path).path), body,
+                                                 parse_qs(urlsplit(self.path).query))
                 if self.command == "GET" and "/workitems/" in self.path and fake.after_read:
                     fake.after_read()
                 data = json.dumps(answer).encode()
@@ -61,7 +62,7 @@ class FakeAdo:
             "System.State": state or self.states[0][0], "System.Tags": tags, **fields}}
         return number
 
-    def answer(self, method, path, body):
+    def answer(self, method, path, body, query):
         if method != "GET" and not path.endswith("/wiql"):
             self.writes.append((method, path, body))
         found = re.fullmatch(r"/_apis/wit/workitems/(\d+)", path)
@@ -92,7 +93,8 @@ class FakeAdo:
             return 200, {"value": [{"name": n, "category": c} for n, c in self.states]}
         if path.endswith("/pullrequests"):
             if method == "GET":
-                return 200, {"value": []}
+                wanted = tuple(query.get(f"searchCriteria.{k}", [""])[0] for k in ("sourceRefName", "status"))
+                return 200, {"value": [p for p in self.prs.values() if (p["sourceRefName"], p["status"]) == wanted]}
             number = len(self.prs) + 1
             self.prs[number] = {"pullRequestId": number, "status": "active", **body}
             return 201, self.prs[number]
