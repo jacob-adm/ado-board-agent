@@ -5,7 +5,7 @@
 - Git hooks do not run when the tool pushes to Azure Repos over HTTPS, because they would see the token.
 - **Checks prove what they test.** An agent can weaken the repository's own tests. Review the pull request.
 - **A personal access token reaches every project it was made for.** The tool refuses cards of other projects, but a stolen token would not.
-- **The end of the agent's answer is written on the card and in the pull request.** The tool removes its own token from it, not other secrets.
+- **The end of the agent's answer is written on the card and in the pull request.** The tool removes its own token from it, and replaces the paths of the worktree, the repository and your home folder. It does not remove other secrets or private details.
 - **On hosts other than Azure Repos**, `finish` trusts your `merged` command and does not compare commits.
 - **A claim has no time limit.** If a machine stops during a card, remove `agent-working`, add `ready` and set the card back to its first state by hand.
 - After an error, `watch` hands the card back with the reason. The single commands leave it claimed, so that you can fix the cause and repeat the step.

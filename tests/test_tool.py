@@ -329,6 +329,9 @@ class TestAgent(Case):
         self.assertEqual(len(mark), 2)
         inside = prompt.split(mark[0] + "\n")[1]
         self.assertIn("Do <this>", inside)
+        before = prompt.split(mark[0])[0]
+        self.assertIn("committed for you", before)
+        self.assertIn("checks are run", before)
         self.assertIn("- one\n- two", inside)
         self.assertNotIn("sekret-token", json.dumps(env))
         self.assertEqual(Path(cwd).parent.name, "clone1-cards")
@@ -347,6 +350,82 @@ class TestAgent(Case):
         w.run(n)
         w.report(n)
         self.assertIn("edit NOTICE.txt; I did not. [token]", self.comments(n))
+
+    def private_paths(self, n, w):
+        """Text with the folders of this machine in it, and the check that none of them is in what others see."""
+        tree = w.record(n)["worktree"]
+        text = f"cd {tree} && ls {self.root}/a.txt {Path.home()}/x {Path.home()}by '{tree}/new.txt'"
+        return text, lambda seen: [self.assertNotIn(p, seen) for p in (tree, f"{self.root}/", f"{Path.home()}/")]
+
+    def test_local_folders_in_the_answer_are_not_shown_to_others(self):
+        body = self.folder / "body.txt"
+        n = self.ado.add()
+        w = self.worker(open_pr=[PY, "-c", f"import sys; open({str(body)!r}, 'w').write(sys.stdin.read()); print('https://example.invalid/pr/1')"])
+        w.claim(n)
+        text, check = self.private_paths(n, w)
+        w.config["agent"] = [PY, "-c", WRITE + f"; print({text!r})"]
+        w.run(n)
+        w.report(n)
+        for seen in (self.comments(n), body.read_text()):
+            check(seen)
+            self.assertIn("cd [worktree]", seen)
+            self.assertIn("[repository]/a.txt ~/x", seen)
+            self.assertIn(f"{Path.home()}by", seen)  # another folder that begins with the same letters
+
+    def test_local_folders_are_removed_before_the_text_is_shortened(self):
+        n, w = self.ado.add(), self.worker()
+        w.claim(n)
+        tree = w.record(n)["worktree"]
+        half = len(tree) // 2  # only the second half of the path is within the last 1500 characters
+        w.config["agent"] = [PY, "-c", WRITE + f"; print({tree!r} + ' ' + 'y' * {1500 - half - 1})"]
+        w.run(n)
+        self.assertNotIn(tree[-half:], w.record(n)["answer"])
+
+    def test_local_folders_in_failed_checks_and_errors_are_not_shown_to_others(self):
+        for step in ("checks", "open_pr"):
+            n, w = self.ado.add(), self.worker()
+            w.claim(n)
+            w.run(n)
+            text, check = self.private_paths(n, w)
+            fails = [PY, "-c", f"print({text!r}); raise SystemExit(1)"]
+            w.config[step] = [fails] if step == "checks" else fails
+            try:
+                w.report(n)
+            except Stop as e:
+                w.release(n, str(e))
+            self.assertIn("agent-blocked", self.field(n, "Tags"))
+            check(self.comments(n))
+
+    def test_links_and_relative_paths_are_not_taken_for_local_folders(self):
+        w = self.worker()
+        w.root = Path("/app")
+        link = "https://dev.azure.com/org/app/_git/app/pullrequest/12"
+        record = {"worktree": "/app-cards/1-ab", "pr": {"url": link}}
+        same = f"{link} src/app/page.tsx https://app/x https://app.example.com /app.old/x /apple"
+        self.assertEqual(w.public(same, record), same)
+        self.assertEqual(w.public("ls /app/x '/app' file:///app/y /app-cards/1-ab/z", record),
+                         "ls [repository]/x '[repository]' file://[repository]/y [worktree]/z")
+        w.root = Path("/work/org")  # two folders, so a match inside another word counts, but never in the link
+        record["pr"]["url"] = "https://example.com/work/org/pull/1"
+        self.assertEqual(w.public("-I/work/org/include https://example.com/work/org/pull/1", record),
+                         "-I[repository]/include https://example.com/work/org/pull/1")
+
+    def test_local_folders_are_removed_from_git_errors_before_they_are_shortened(self):
+        w = self.worker()
+        half = len(str(self.root)) // 2
+        message = f"{self.root}/" + "y" * (400 - half - 1)
+        with mock.patch("ado_board_agent.work.subprocess.run", return_value=mock.Mock(returncode=1, stderr=message)):
+            self.assertNotIn(str(self.root)[-half + 1:], self.stops(1, w.git, "push"))
+
+    def test_a_commit_hook_that_reformats_files_does_not_lose_the_work(self):
+        hook = self.root / ".git" / "hooks" / "pre-commit"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\ngrep -q formatted new.txt && exit 0\necho formatted > new.txt\nexit 1\n")
+        hook.chmod(0o755)
+        n, w = self.ado.add(), self.worker()
+        w.claim(n)
+        w.run(n)
+        self.assertEqual(git("show", "HEAD:new.txt", cwd=w.record(n)["worktree"]), "formatted")
 
     def test_a_blocked_card_can_be_made_ready_and_run_again(self):
         n, w = self.ado.add(), self.worker(agent=[PY, "-c", "pass"])
@@ -532,6 +611,14 @@ class TestCli(Case):
         self.assertEqual((code, json.loads(out)["done"][0]["reported"]), (0, True))
         code, out, _ = self.call("watch", "--once", "--json")
         self.assertEqual(json.loads(out)["done"], [{"id": n, "finished": True}])
+
+    def test_watch_says_what_it_does_on_standard_error(self):
+        self.worker()
+        n = self.ado.add()
+        code, out, err = self.call("watch", "--once", "--json")
+        self.assertEqual((code, len(out.splitlines())), (0, 1))
+        self.assertEqual([line.split(";")[0] for line in err.splitlines()],
+                         [f"card {n}: claimed", f"card {n}: the agent has ended", f"card {n}: pull request opened"])
 
     def test_watch_prints_an_object_for_a_round_that_failed(self):
         self.worker()
