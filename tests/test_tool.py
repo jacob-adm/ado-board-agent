@@ -210,6 +210,8 @@ class TestNoFalseFinish(Case):
         self.assertIn("already finished", message)
         self.assertNotIn("released", message)
         self.assertEqual(len(self.ado.writes), writes)
+        self.ado.cards[n]["fields"].update({"System.State": "New", "System.Tags": "ready"})
+        self.assertNotIn("already finished", self.stops(3, w.finish, n))
 
     def test_a_card_that_the_merge_has_closed_is_still_finished(self):
         n, w = self.azure("completed", True)
@@ -249,18 +251,20 @@ class TestNoFalseFinish(Case):
         self.assertEqual(self.field(n, "Tags"), "agent-blocked")
 
 
-    def test_other_hosts_finish_when_open_pr_refuses_a_second_time(self):
+    def test_other_hosts_keep_the_pull_request_when_open_pr_refuses_a_second_time(self):
         n, w = self.ado.add(), self.worker()
         w.claim(n)
         w.run(n)
-        w.report(n)
+        refuses = self.worker(open_pr=[PY, "-c", "raise SystemExit('already exists')"])
+        self.assertIn("open_pr failed", self.stops(1, refuses.report, n))
+        first = w.report(n)
         git("commit", "-q", "--allow-empty", "-m", "resolve the conflict", cwd=w.record(n)["worktree"])
-        second = self.worker(open_pr=[PY, "-c", "raise SystemExit('already exists: https://example.invalid/pr/1')"])
-        self.assertIn("open_pr failed", self.stops(1, second.report, n))
-        commit = git("rev-parse", "HEAD", cwd=w.record(n)["worktree"]).strip()
-        self.assertIn(commit, git("ls-remote", str(self.folder / "remote.git"), cwd=self.root))
-        second.finish(n)
-        self.assertEqual(self.field(n, "State"), "Closed")
+        second = refuses.report(n)
+        self.assertNotEqual(first["commit"], second["commit"])
+        self.assertEqual(first["pull_request"], second["pull_request"])
+        self.assertIn(second["commit"], git("ls-remote", str(self.folder / "remote.git"), cwd=self.root))
+        refuses.finish(n)
+        self.assertIn(f"Finished: commit {second['commit']}", self.comments(n))
 
 
 class TestAgent(Case):

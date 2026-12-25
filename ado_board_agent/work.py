@@ -170,7 +170,7 @@ class Worker:
         """The card and its record, if this clone's claim still stands."""
         record, card = self.record(number), self.boards.card(number)
         if not self.has(card, "claimed_tag"):
-            if record["step"] == "finished":
+            if record["step"] == "finished" and self.boards.category(card) == "Completed":
                 raise Stop(f"card {number} is already finished", NOTHING)
             raise Stop(f"card {number} no longer has the tag {self.config['claimed_tag']}: somebody released it", NOTHING)
         return card, record
@@ -308,6 +308,8 @@ class Worker:
             return self.boards.open_pr(repo, record["branch"], self.config["base"], title, proof, card["id"])
         code, output = run_command(self.fill(self.config["open_pr"], record, title), record["worktree"], 5, proof)
         links = re.findall(r"https://\S+", output)
+        if (code or not links) and record.get("pr"):  # the push has updated the pull request that is open already
+            return record["pr"]
         if code or not links:
             raise Stop(f"open_pr failed (exit code {code}): {self.clean(output).strip()[-300:]}")
         return {"number": 0, "url": links[-1]}

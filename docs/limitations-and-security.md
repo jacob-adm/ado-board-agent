@@ -12,6 +12,6 @@
 - A claimed card can be continued only from the clone that claimed it.
 - `watch` works on one card at a time. For more, run it from several clones.
 - **Cards that change the same lines conflict.** When one is merged, the other pull requests can no longer be merged as they are. Merge the base branch into the card's branch in the card's worktree, commit, and run `report` again: it repeats the checks and updates the same pull request. In Azure Repos, if the conflict is resolved elsewhere and the pull request is merged without a new `report`, `finish` does not accept the card. It goes back to its first state with the tag `agent-blocked`, also if Azure DevOps had already closed it.
-- On hosts other than Azure Repos, a second `report` runs your `open_pr` command again. `gh pr create` stops with an error if the pull request already exists. The new commit has passed the checks and is pushed by then, and `finish` still works, but the card does not get the new result.
+- On hosts other than Azure Repos, a second `report` runs your `open_pr` command again. If that fails, as `gh pr create` does when the pull request already exists, the tool keeps the address from the first `report`.
 - Worktrees and branches are left in place.
 - At most 200 ready cards are looked at. Windows is not supported.
