@@ -5,6 +5,7 @@ import re
 import secrets
 import signal
 import subprocess
+import tempfile
 import time
 import urllib.parse
 from pathlib import Path
@@ -57,23 +58,34 @@ def load_config(root):
     return config
 
 
-def run_command(command, cwd, minutes, stdin="", env=None):
-    """(exit code, output). A command that runs too long is ended with everything it started; its code is 124."""
-    try:
-        p = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True)
-    except OSError as e:
-        return 127, f"cannot start {command[0]}: {e.strerror}"
-    try:
-        out, _ = p.communicate(stdin, timeout=minutes * 60)
-        return p.returncode, out
-    except subprocess.TimeoutExpired:
+def without_secrets():
+    return {k: v for k, v in os.environ.items() if k not in SECRETS}
+
+
+def run_command(command, cwd, minutes, stdin=""):
+    """(exit code, output). Runs without the Azure DevOps token. What the command leaves running in its process
+    group is ended with it. A command that runs too long gets the code 124."""
+    # Files, not pipes: a process that outlives the command would keep a pipe open.
+    with tempfile.TemporaryFile("w+", encoding="utf-8") as task, tempfile.TemporaryFile() as out:
+        task.write(stdin)
+        task.seek(0)
         try:
-            os.killpg(p.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        out, _ = p.communicate()
-        return 124, out + f"\nended after {minutes} minutes"
+            p = subprocess.Popen(command, cwd=cwd, env=without_secrets(), stdin=task, stdout=out,
+                                 stderr=subprocess.STDOUT, start_new_session=True)
+        except OSError as e:
+            return 127, f"cannot start {command[0]}: {e.strerror}"
+        try:
+            code, note = p.wait(timeout=minutes * 60), ""
+        except subprocess.TimeoutExpired:
+            code, note = 124, f"\nended after {minutes} minutes"
+        finally:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):  # nothing is left in the group
+                pass
+            p.wait()
+        out.seek(0)
+        return code, out.read().decode("utf-8", errors="replace") + note
 
 
 class Worker:
@@ -86,26 +98,44 @@ class Worker:
     # Git
 
     def git(self, *args, cwd=None, network=False):
-        env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
-        if network and self.azure_repo():
-            # By environment, so the token is in no command line and no file.
+        env = dict(without_secrets(), GIT_TERMINAL_PROMPT="0")
+        if network and self.azure_repo() and self.origin().startswith("https://"):
+            # By environment, so the token is in no command line and no file. No hooks: they would see it.
+            args = ("-c", f"core.hooksPath={os.devnull}", *args)
             env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=f"http.{self.boards.url}/.extraheader",
                        GIT_CONFIG_VALUE_0="Authorization: " + self.boards.auth())
         p = subprocess.run(["git", *args], cwd=cwd or self.root, env=env, capture_output=True, text=True, errors="replace")
         if p.returncode:
-            raise Stop(f"git {args[0]} failed: {self.clean(p.stderr.strip())[-400:]}")
+            raise Stop(f"git {next(a for a in args if a != '-c' and not a.startswith('core.'))} failed: {self.clean(p.stderr.strip())[-400:]}")
         return p.stdout
+
+    def origin(self):
+        p = subprocess.run(["git", "remote", "get-url", "origin"], cwd=self.root, capture_output=True, text=True)
+        return p.stdout.strip()
 
     def azure_repo(self):
         """The repository's name if origin is an Azure Repos repository of this project, else an empty string."""
-        p = subprocess.run(["git", "remote", "get-url", "origin"], cwd=self.root, capture_output=True, text=True)
-        path = urllib.parse.urlsplit(p.stdout.strip())
         own = urllib.parse.urlsplit(self.boards.url)
-        parts = [urllib.parse.unquote(x) for x in path.path.strip("/").split("/")]
-        mine = [x for x in own.path.strip("/").split("/") if x] + [self.boards.project, "_git"]
-        if path.scheme != "https" or path.hostname != own.hostname or len(parts) != len(mine) + 1:
-            return ""
-        return parts[-1] if [x.lower() for x in parts[:-1]] == [x.lower() for x in mine] else ""
+        organization = own.path.strip("/")
+        ssh = re.fullmatch(r"(?:ssh://)?[\w.-]+@(?:ssh\.dev\.azure\.com[:/]v3|vs-ssh\.visualstudio\.com[:/]v3)/([^/]+)/([^/]+)/([^/]+)", self.origin())
+        if ssh:
+            found = [urllib.parse.unquote(x) for x in ssh.groups()]
+        else:
+            url = urllib.parse.urlsplit(self.origin())
+            parts = [urllib.parse.unquote(x) for x in url.path.strip("/").split("/")]
+            if url.scheme != "https" or parts[-2:-1] != ["_git"]:
+                return ""
+            if url.hostname == own.hostname:
+                front = parts[:-2]
+            elif (url.hostname or "").endswith(".visualstudio.com"):
+                front = [url.hostname.split(".")[0]] + [x for x in parts[:-2] if x != "DefaultCollection"]
+            else:
+                return ""
+            if len(front) == 1:  # the short address of the repository that has the project's name
+                front.append(parts[-1])
+            found = front + [parts[-1]]
+        same = [x.lower() for x in found[:-1]] == [organization.lower(), self.boards.project.lower()]
+        return found[-1] if same else ""
 
     def clean(self, text):
         for secret in (self.boards.token, self.boards.auth().split()[1]):
@@ -157,7 +187,27 @@ class Worker:
             raise Stop(f"no card has the tag {self.config['ready_tag']}", NOTHING)
         return {k: cards[0][k] for k in ("id", "title", "type", "state", "url")}
 
+    def check_settings(self):
+        """Find out before the agent works, not after it."""
+        missing = [k for k in ("agent", "checks") if not self.config[k]]
+        if not self.azure_repo():
+            missing += [k for k in ("open_pr", "merged") if not self.config[k]]
+        if missing:
+            raise Stop(f"{CONFIG} does not set {', '.join(missing)}" + (
+                "" if self.azure_repo() else " (origin is not an Azure Repos repository of this project)"))
+
+    def write(self, number, comment, state=None, tags=None):
+        """Update a card this clone holds, reading it again if somebody edits it at the same moment."""
+        for attempt in range(5):
+            card, _ = self.held(number)
+            try:
+                return self.boards.update(card, comment, state, None if tags is None else self.tags(card, *tags))
+            except Conflict:
+                if attempt == 4:
+                    raise
+
     def claim(self, number):
+        self.check_settings()
         card = self.boards.card(number)
         if not self.has(card, "ready_tag") or self.has(card, "claimed_tag") or self.boards.category(card) != "Proposed":
             raise Stop(f"card {number} is not ready to claim (state {card['state']}, tags {', '.join(card['tags']) or 'none'})", NOTHING)
@@ -185,8 +235,7 @@ class Worker:
                 f"Acceptance criteria:\n{card['criteria'] or '(none given separately)'}\n{mark}\n")
 
     def run(self, number):
-        if not self.config["agent"]:
-            raise Stop(f"{CONFIG} does not set agent, the command that starts your coding agent")
+        self.check_settings()
         if self.dry_run:
             card = self.boards.card(number)
             self.log(f"would run {json.dumps(self.config['agent'])} with this on its standard input:\n{self.prompt(card)}")
@@ -198,9 +247,8 @@ class Worker:
             self.git("worktree", "add", "--quiet", "--no-track", "-b", record["branch"], str(tree), base)
             record["start"] = self.git("rev-parse", "HEAD", cwd=tree).strip()
             self.save(record)
-        env = {k: v for k, v in os.environ.items() if k not in SECRETS}
         started = time.time()
-        code, output = run_command(self.config["agent"], tree, self.config["agent_minutes"], self.prompt(card), env)
+        code, output = run_command(self.config["agent"], tree, self.config["agent_minutes"], self.prompt(card))
         output = self.clean(output).strip()
         if self.git("status", "--porcelain", cwd=tree).strip():
             self.git("add", "--all", cwd=tree)
@@ -215,26 +263,24 @@ class Worker:
 
     def block(self, number, reason):
         """Hand the card back to people: first state, blocked tag, reason on the card."""
-        card, record = self.held(number)
-        self.boards.update(card, f"Not finished; a person needs to look at this card.\n\n{reason}",
-                           record["from"], self.tags(card, "blocked_tag"))
-        self.save({**record, "step": "blocked"})
+        record = self.record(number)
+        self.write(number, f"Not finished; a person needs to look at this card.\n\n{reason}", record["from"], ["blocked_tag"])
+        self.save({**{k: v for k, v in record.items() if k != "error"}, "step": "blocked"})
         raise Stop(f"card {number} is blocked: {reason.splitlines()[0]}", NOT_DONE)
 
     def report(self, number):
         if self.dry_run:
             self.log(f"would run the checks {json.dumps(self.config['checks'])}, push the branch and open a pull request")
             return {"id": int(number), "reported": False}
-        if not self.config["checks"]:
-            raise Stop(f"{CONFIG} does not set checks: without them there is no proof to report")
+        self.check_settings()
         card, record = self.held(number)
         if record["step"] not in ("ran", "reported"):
             raise Stop(f"card {number} has not been run yet")
         tree = Path(record["worktree"])
         commit = self.git("rev-parse", "HEAD", cwd=tree).strip()
-        env, lines = {k: v for k, v in os.environ.items() if k not in SECRETS}, []
+        lines = []
         for command in self.config["checks"]:
-            code, output = run_command(command, tree, self.config["check_minutes"], env=env)
+            code, output = run_command(command, tree, self.config["check_minutes"])
             lines.append(f"{'passed' if code == 0 else f'FAILED (exit code {code})'}: {' '.join(command)}")
             if code:
                 self.block(number, "\n".join(lines) + f"\n\n{self.clean(output).strip()[-1500:]}")
@@ -245,8 +291,9 @@ class Worker:
             proof += f"\n\nThe end of the agent's answer, not checked:\n{record['answer']}"
         self.git("push", "--quiet", "origin", f"{commit}:refs/heads/{record['branch']}", network=True)
         pr = self.open_pr(card, record, proof)
-        self.boards.update(self.boards.card(number), f"Pull request: {pr['url']}\n\n{proof}")
+        # Saved first: the pull request exists, also if the card cannot be written now.
         self.save({**record, "step": "reported", "commit": commit, "pr": pr})
+        self.write(number, f"Pull request: {pr['url']}\n\n{proof}")
         return {"id": card["id"], "reported": True, "commit": commit, "pull_request": pr["url"]}
 
     def fill(self, command, record, title=""):
@@ -257,8 +304,6 @@ class Worker:
         title, repo = f"Card {card['id']}: {card['title']}", self.azure_repo()
         if repo:
             return self.boards.open_pr(repo, record["branch"], self.config["base"], title, proof, card["id"])
-        if not self.config["open_pr"]:
-            raise Stop(f"origin is not in this Azure DevOps project: set open_pr in {CONFIG}, the command that opens a pull request")
         code, output = run_command(self.fill(self.config["open_pr"], record, title), record["worktree"], 5, proof)
         links = re.findall(r"https://\S+", output)
         if code or not links:
@@ -276,35 +321,61 @@ class Worker:
             if pr["status"] == "abandoned":
                 self.block(number, "The pull request was closed without merging.")
             merged, same = pr["merged"], pr["commit"] == record["commit"]
-        elif self.config["merged"]:
-            code, _ = run_command(self.fill(self.config["merged"], record), record["worktree"], 5)
-            merged, same = code == 0, True
+            detail = f"it is {pr['status']}"
         else:
-            raise Stop(f"set merged in {CONFIG}: a command that exits 0 when the pull request of {{branch}} is merged")
+            self.check_settings()
+            code, output = run_command(self.fill(self.config["merged"], record), self.root, 5)
+            if code in (124, 126, 127):
+                raise Stop(f"the merged command did not run: {self.clean(output).strip()[-300:]}")
+            merged, same = code == 0, True
+            detail = f"merged exited {code} {self.clean(output).strip()[-200:]}".strip()
         if not merged:
-            raise Stop(f"card {number}: the pull request is not merged yet", NOT_DONE)
+            raise Stop(f"card {number}: the pull request is not merged yet ({detail})", NOT_DONE)
         if not same:
             self.block(number, "The merged pull request has commits that the reported checks did not cover.")
-        self.boards.update(card, f"Finished: commit {record['commit']} passed the checks and its pull request is merged.\n{record['pr']['url']}",
-                           self.boards.state(card["type"], "Completed"), self.tags(card))
+        self.write(number, f"Finished: commit {record['commit']} passed the checks and its pull request is merged.\n{record['pr']['url']}",
+                           self.boards.state(card["type"], "Completed"), [])
         self.save({**record, "step": "finished"} if not self.dry_run else record)
         return {"id": card["id"], "finished": not self.dry_run}
 
+    def release(self, number, reason):
+        """After an unexpected error: hand the card back, or remember to do so in the next round."""
+        self.log(f"card {number}: {reason}")
+        record = self.record(number)
+        if record["step"] not in ("claimed", "ran"):
+            return
+        self.save({**record, "error": reason})
+        try:
+            self.block(number, f"The tool stopped: {reason}")
+        except (Stop, ApiError) as e:
+            self.log(str(e))
+            if getattr(e, "code", 0) == NOTHING:  # somebody has taken the card back already
+                self.save({**record, "step": "blocked"})
+
     def watch_once(self):
         """Finish what is merged, then take one ready card as far as a pull request."""
+        self.check_settings()
         done = []
         for path in sorted(self.store.glob("*.json")):
-            if json.loads(path.read_text())["step"] == "reported":
+            record = json.loads(path.read_text())
+            if record["step"] == "reported":
                 try:
                     done.append(self.finish(path.stem))
                 except (Stop, ApiError) as e:
                     self.log(str(e))
+            elif record.get("error") and not self.dry_run:
+                self.release(path.stem, record["error"])
         for card in self.ready()[:1]:
             try:
                 self.claim(card["id"])
-                if not self.dry_run:
-                    self.run(card["id"])
-                    done.append(self.report(card["id"]))
             except (Stop, ApiError) as e:
                 self.log(str(e))
+                continue
+            if self.dry_run:
+                continue
+            try:
+                self.run(card["id"])
+                done.append(self.report(card["id"]))
+            except (Stop, ApiError) as e:
+                self.release(card["id"], str(e))
         return {"done": done}

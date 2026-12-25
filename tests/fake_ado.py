@@ -83,7 +83,7 @@ class FakeAdo:
                     elif op["path"].startswith("/fields/"):
                         card["fields"][op["path"][8:]] = op["value"]
                 card["rev"] += 1
-            return 200, {k: card[k] for k in ("id", "rev", "fields")}
+            return 200, {k: card[k] for k in ("id", "rev", "fields", "multilineFieldsFormat") if k in card}
         if path == "/My Project/_apis/wit/wiql":
             tag = re.search(r"CONTAINS '(.*)'", body["query"])[1].replace("''", "'")
             return 200, {"workItems": [{"id": n} for n, c in self.cards.items()

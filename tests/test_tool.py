@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -182,9 +183,8 @@ class TestNoFalseFinish(Case):
 
     def test_no_checks_configured_is_an_error(self):
         n, w = self.ado.add(), self.worker(checks=[])
-        w.claim(n)
-        w.run(n)
-        self.assertIn("checks", self.stops(1, w.report, n))
+        self.assertIn("checks", self.stops(1, w.claim, n))
+        self.assertEqual(self.ado.writes, [])
 
     def azure(self, status, same_commit):
         n, w = self.ado.add(), self.worker()
@@ -306,12 +306,108 @@ class TestSafety(Case):
         for url, name in (("https://user@dev.azure.com/org/My%20Project/_git/repo", "repo"),
                           ("https://dev.azure.com/org/Other/_git/repo", ""),
                           ("https://dev.azure.com.example.invalid/org/My%20Project/_git/repo", ""),
+                          ("git@ssh.dev.azure.com:v3/org/My%20Project/repo", "repo"),
+                          ("git@ssh.dev.azure.com:v3/org/Other/repo", ""),
+                          ("https://org.visualstudio.com/DefaultCollection/My%20Project/_git/repo", "repo"),
+                          ("https://dev.azure.com/org/_git/My%20Project", "My Project"),
+                          ("https://dev.azure.com/org/_git/repo", ""),
                           ("https://github.com/org/repo", "")):
             git("remote", "set-url", "origin", url, cwd=self.root)
             self.assertEqual(w.azure_repo(), name, url)
 
     def test_card_text_from_html(self):
         self.assertEqual(to_text("<div>a&nbsp;&amp; b</div><div>c<br>d</div><ul><li><p>e</p></li></ul>"), "a & b\nc\nd\n- e")
+
+
+    def test_code_keeps_its_indentation(self):
+        self.assertEqual(to_text("<p>x</p><pre>def f():\n    return 1</pre><div>&nbsp;&nbsp;y</div>"), "x\ndef f():\n    return 1\n  y")
+
+    def test_markdown_is_left_alone(self):
+        n = self.ado.add(**{"System.Description": "Use `List<String>`\n\n    x = 1"})
+        self.ado.cards[n]["multilineFieldsFormat"] = {"System.Description": "markdown"}
+        self.assertEqual(self.worker().boards.card(n)["description"], "Use `List<String>`\n\n    x = 1")
+
+    def test_a_bugs_repro_steps_are_part_of_the_task(self):
+        n = self.ado.add(**{"Microsoft.VSTS.TCM.ReproSteps": "<p>click twice</p>"})
+        w = self.worker()
+        self.assertIn("click twice", w.prompt(w.boards.card(n)))
+
+    def test_hooks_written_by_the_agent_do_not_see_the_token(self):
+        seen = self.folder / "seen.txt"
+        hook = f"#!/bin/sh\nenv > {seen}\n"
+        code = (WRITE + f"; p = pathlib.Path('hooks/pre-commit'); p.parent.mkdir(); p.write_text({hook!r}); p.chmod(0o755)")
+        git("config", "core.hooksPath", "hooks", cwd=self.root)
+        n, w = self.ado.add(), self.worker(agent=[PY, "-c", code])
+        w.claim(n)
+        w.run(n)
+        self.assertTrue(seen.exists())
+        self.assertNotIn("sekret-token", seen.read_text())
+
+
+class TestWatchRecovers(Case):
+    def test_an_error_after_the_claim_hands_the_card_back(self):
+        n, w = self.ado.add(), self.worker(open_pr=[PY, "-c", "print('no network'); raise SystemExit(1)"])
+        w.watch_once()
+        self.assertEqual((self.field(n, "State"), self.field(n, "Tags")), ("New", "agent-blocked"))
+        self.assertIn("no network", self.comments(n))
+
+    def test_a_card_that_could_not_be_handed_back_is_handed_back_later(self):
+        n, w = self.ado.add(), self.worker(open_pr=[PY, "-c", "raise SystemExit(1)"])
+        with mock.patch.object(w, "write", side_effect=ApiError("cannot reach")):
+            w.watch_once()
+        self.assertEqual(self.field(n, "Tags"), "agent-working")
+        w.watch_once()
+        self.assertEqual((self.field(n, "State"), self.field(n, "Tags")), ("New", "agent-blocked"))
+
+    def test_a_pull_request_that_could_not_be_written_on_the_card_is_still_finished(self):
+        n, w = self.ado.add(), self.worker()
+        with mock.patch.object(w, "write", side_effect=ApiError("cannot reach")):
+            w.watch_once()
+        self.assertEqual(self.field(n, "State"), "Active")
+        w.watch_once()
+        self.assertEqual(self.field(n, "State"), "Closed")
+
+    def test_an_edit_at_the_same_moment_is_read_again(self):
+        n, w = self.ado.add(), self.worker()
+        w.claim(n)
+        w.run(n)
+        real, calls = w.boards.update, []
+
+        def edited(card, *args):
+            if not calls:
+                self.ado.cards[n]["rev"] += 1
+            calls.append(1)
+            return real(card, *args)
+
+        with mock.patch.object(w.boards, "update", side_effect=edited):
+            w.report(n)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("passed", self.comments(n))
+
+    def test_finish_works_without_the_worktree_and_names_a_command_that_is_missing(self):
+        n, w = self.ado.add(), self.worker()
+        w.claim(n)
+        w.run(n)
+        w.report(n)
+        git("worktree", "remove", w.record(n)["worktree"], cwd=self.root)
+        self.assertIn("did not run", self.stops(1, self.worker(merged=["no-such-command"]).finish, n))
+        self.worker().finish(n)
+        self.assertEqual(self.field(n, "State"), "Closed")
+
+
+class TestProcesses(Case):
+    def test_a_process_left_behind_does_not_change_the_result(self):
+        left = "import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(4)'], start_new_session=%s)"
+        for detached in (False, True):
+            started = time.time()
+            self.assertEqual(run_command([PY, "-c", left % detached], self.root, 1)[0], 0)
+            self.assertLess(time.time() - started, 3)
+
+    def test_a_detached_process_does_not_hold_up_the_time_limit(self):
+        code = "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(6)'], start_new_session=True); time.sleep(6)"
+        started = time.time()
+        self.assertEqual(run_command([PY, "-c", code], self.root, 0.01)[0], 124)
+        self.assertLess(time.time() - started, 4)
 
 
 class TestCli(Case):

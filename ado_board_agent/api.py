@@ -12,6 +12,7 @@ from pathlib import Path
 
 V = "api-version=7.1"
 CRITERIA = "Microsoft.VSTS.Common.AcceptanceCriteria"
+REPRO = "Microsoft.VSTS.TCM.ReproSteps"  # where bugs keep their text
 RANKS = ("Microsoft.VSTS.Common.StackRank", "Microsoft.VSTS.Common.BacklogPriority")
 
 
@@ -39,30 +40,37 @@ def read_token():
 
 
 class _Text(HTMLParser):
-    BLOCKS = {"p", "div", "br", "li", "ul", "ol", "tr", "table", "h1", "h2", "h3", "h4", "h5", "h6"}
+    BLOCKS = {"p", "div", "br", "li", "ul", "ol", "tr", "table", "pre", "h1", "h2", "h3", "h4", "h5", "h6"}
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.parts = []
+        self.parts, self.pre = [], 0
 
     def handle_starttag(self, tag, attrs):
+        self.pre += tag == "pre"
         if tag in self.BLOCKS:
             self.parts.append("\n- " if tag == "li" else "\n")
 
     def handle_endtag(self, tag):
+        self.pre -= tag == "pre" and self.pre > 0
         if tag in self.BLOCKS:
             self.parts.append("\n")
 
     def handle_data(self, data):
-        self.parts.append(data)
+        # Spaces that count, in code and as &nbsp;, are kept through the trimming in to_text.
+        data = data.replace("\xa0", "\0")
+        self.parts.append(data.replace("\t", "    ").replace(" ", "\0") if self.pre else data)
 
 
-def to_text(body):
-    """A card field's HTML as plain text."""
+def to_text(body, form="html"):
+    """A card field as plain text. Markdown is left as it is."""
+    if (form or "").lower() == "markdown":
+        return (body or "").strip("\n")
     parser = _Text()
     parser.feed(body or "")
     parser.close()
-    lines = [line.strip() for line in "".join(parser.parts).replace("\xa0", " ").splitlines()]
+    lines = [line.strip() for line in "".join(parser.parts).splitlines()]
+    lines = [line.replace("\0", " ").rstrip() for line in lines]
     return re.sub(r"^-\n", "- ", "\n".join(line for line in lines if line), flags=re.M)
 
 
@@ -131,10 +139,12 @@ class Boards:
         f = raw["fields"]
         if f["System.TeamProject"].lower() != self.project.lower():
             raise ApiError(f"card {number} is in another project")
+        forms = raw.get("multilineFieldsFormat") or {}
+        text = {name: to_text(f.get(name), forms.get(name)) for name in ("System.Description", REPRO, CRITERIA)}
         rank = next((f[r] for r in RANKS if r in f), float("inf"))
         return {"id": raw["id"], "rev": raw["rev"], "type": f["System.WorkItemType"], "title": f["System.Title"],
                 "state": f["System.State"], "tags": split_tags(f.get("System.Tags")), "rank": rank,
-                "description": to_text(f.get("System.Description")), "criteria": to_text(f.get(CRITERIA)),
+                "description": "\n\n".join(t for t in (text["System.Description"], text[REPRO]) if t), "criteria": text[CRITERIA],
                 "url": f"{self.url}{self.path}/_workitems/edit/{raw['id']}"}
 
     def tagged(self, tag):
