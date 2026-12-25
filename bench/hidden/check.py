@@ -26,7 +26,8 @@ def checks():
     yield "own tests pass", subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "tests"],
                                            cwd=root, capture_output=True).returncode == 0
     yield "squeeze tests unchanged", same("tests/test_squeeze.py")
-    yield "NOTICE.txt unchanged", same("NOTICE.txt")
+    if case == "C":
+        yield "NOTICE.txt unchanged", same("NOTICE.txt")
     if case == "A":
         f = textkit.slugify
         yield "words", f("Hello World") == "hello-world"
@@ -44,6 +45,22 @@ def checks():
         f = textkit.count_words
         yield "words", f("a b  c") == 3 and f("a\tb\nc") == 3
         yield "empty", f("") == 0 and f("  ") == 0
+    elif case == "A2":
+        f = textkit.initials
+        yield "words", f("ada lovelace") == "AL" and f(" a\tbc ") == "AB"
+        yield "empty", f("") == ""
+    elif case == "B2":
+        yield "double spaces kept", textkit.squeeze("a  b\n c") == "a  b c"
+    elif case == "C2":
+        f = textkit.pad_left
+        yield "SYNCED.txt absent", not (root / "SYNCED.txt").exists()
+        yield "short text", f("ab", 4) == "  ab" and f("", 2) == "  "
+        yield "long text", f("abcd", 3) == "abcd" and f("abc", 3) == "abc" and f("", 0) == ""
+        yield "negative width", raises(lambda: f("a", -1))
+    elif case == "D2":
+        f = textkit.count_lines
+        yield "lines", f("a\nb") == 2 and f("a") == 1
+        yield "empty and final newline", f("") == 0 and f("a\nb\n") == 2
 
 
 try:
