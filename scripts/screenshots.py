@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from tests.fake_ado import FakeAdo  # noqa: E402
 
-CHAR_W, LINE_H, PAD, BAR = 8.4, 20, 18, 34
+CHAR_W, LINE_H, PAD, BAR = 8.8, 20, 18, 34
 COLOURS = {"bg": "#0d1117", "bar": "#161b22", "fg": "#e6edf3", "prompt": "#7ee787", "dim": "#8b949e", "border": "#30363d"}
 AGENT = ("import pathlib; pathlib.Path('words.py').write_text("
          "'def count_words(text):\\n    return len(text.split())\\n'); print('Added count_words.')")

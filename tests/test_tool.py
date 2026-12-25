@@ -485,6 +485,14 @@ class TestCli(Case):
         code, out, _ = self.call("watch", "--once", "--json")
         self.assertEqual(json.loads(out)["done"], [{"id": n, "finished": True}])
 
+    def test_watch_prints_an_object_for_a_round_that_failed(self):
+        self.worker()
+        with mock.patch.object(Worker, "watch_once", side_effect=[ApiError("no network"), {"done": []}]), \
+                mock.patch.object(cli.time, "sleep", side_effect=[None, KeyboardInterrupt]):
+            code, out, _ = self.call("watch", "--json")
+        self.assertEqual(code, 130)
+        self.assertEqual([json.loads(line) for line in out.splitlines()], [{"error": "no network", "exit": 1}, {"done": []}])
+
     def test_a_wrong_setting_is_named(self):
         (self.root / ".ado-board-agent.json").write_text('{"organisation": "x"}')
         code, _, err = self.call("next")

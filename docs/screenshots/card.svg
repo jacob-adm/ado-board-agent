@@ -1,23 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="683" height="501" viewBox="0 0 683 501" role="img" aria-label="One card, from the agent to finished">
+<svg xmlns="http://www.w3.org/2000/svg" width="714" height="501" viewBox="0 0 714 501" role="img" aria-label="One card, from the agent to finished">
 <title>One card, from the agent to finished</title>
-<rect x="0.5" y="0.5" width="682" height="500" rx="8" fill="#0d1117" stroke="#30363d"/>
-<path d="M0.5 34V8.5a8 8 0 0 1 8-8h666a8 8 0 0 1 8 8V34z" fill="#161b22"/>
+<rect x="0.5" y="0.5" width="713" height="500" rx="8" fill="#0d1117" stroke="#30363d"/>
+<path d="M0.5 34V8.5a8 8 0 0 1 8-8h697a8 8 0 0 1 8 8V34z" fill="#161b22"/>
 <circle cx="18" cy="17" r="6" fill="#ff5f57"/>
 <circle cx="38" cy="17" r="6" fill="#febc2e"/>
 <circle cx="58" cy="17" r="6" fill="#28c840"/>
-<text x="341.5" y="21" text-anchor="middle" fill="#8b949e" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">One card, from the agent to finished</text>
+<text x="357.0" y="21" text-anchor="middle" fill="#8b949e" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">One card, from the agent to finished</text>
 <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14">
 <text x="18" y="62" fill="#7ee787">$ ado-board-agent run 1</text>
 <text x="18" y="82" fill="#e6edf3">id: 1</text>
 <text x="18" y="102" fill="#e6edf3">ran: True</text>
-<text x="18" y="122" fill="#e6edf3">branch: card/1-add-count-words-to-textkit-28918280</text>
+<text x="18" y="122" fill="#e6edf3">branch: card/1-add-count-words-to-textkit-7a13c190</text>
 <text x="18" y="142" fill="#e6edf3">seconds: 0</text>
 <text x="18" y="162" fill="#8b949e"># exit status 0</text>
 <text x="18" y="182" fill="#e6edf3"></text>
 <text x="18" y="202" fill="#7ee787">$ ado-board-agent report 1</text>
 <text x="18" y="222" fill="#e6edf3">id: 1</text>
 <text x="18" y="242" fill="#e6edf3">reported: True</text>
-<text x="18" y="262" fill="#e6edf3">commit: 952301cb3a9645412756f9e6b6c2e40e802cc256</text>
+<text x="18" y="262" fill="#e6edf3">commit: 64dd1fbe0bd7af9cff47571eced8600afe91b01b</text>
 <text x="18" y="282" fill="#e6edf3">pull_request: https://example.com/pull/12</text>
 <text x="18" y="302" fill="#8b949e"># exit status 0</text>
 <text x="18" y="322" fill="#e6edf3"></text>

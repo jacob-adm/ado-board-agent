@@ -33,7 +33,7 @@ Run every command inside the repository that has the `.ado-board-agent.json` fil
 | 3 | Nothing to claim, somebody else has the card, or the card is already finished |
 | 4 | The card is not finished: the agent or a check failed, or the pull request is not merged |
 
-With `--json`, an error is printed as `{"error": "...", "exit": 3}`.
+With `--json`, an error is printed as `{"error": "...", "exit": 3}`. Wrong usage (status 2) is always plain text on standard error.
 
 `watch --once` ends with status 0 also when a card was handed back. The reason is on the card.
 

@@ -15,7 +15,8 @@ FOLDERS = (".github", "ado_board_agent", "bench", "docs", "scripts", "tests")
 def files():
     found = [p for p in ROOT.iterdir() if p.is_file() and p.suffix in (".md", ".toml", ".in")]
     for folder in FOLDERS:
-        found += [p for p in (ROOT / folder).rglob("*") if p.is_file() and "__pycache__" not in p.parts]
+        found += [p for p in (ROOT / folder).rglob("*") if p.is_file() and "__pycache__" not in p.parts
+                  and not p.name.startswith(".")]  # .DS_Store, editor swap files
     return found
 
 
