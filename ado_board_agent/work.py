@@ -206,11 +206,11 @@ class Worker:
             self.git("add", "--all", cwd=tree)
             self.git("commit", "--quiet", "-m", f"Card {card['id']}: {card['title']}", cwd=tree)
         changed = self.git("rev-parse", "HEAD", cwd=tree).strip() != record["start"]
-        record.update(step="ran", agent_exit=code, seconds=round(time.time() - started))
+        record.update(step="ran", agent_exit=code, seconds=round(time.time() - started), answer=output[-1500:])
         self.save(record)
         if code or not changed:
             why = f"The agent ended with exit code {code}." if code else "The agent changed nothing."
-            self.block(number, f"{why} The end of its answer:\n\n{output[-1500:] or '(no output)'}")
+            self.block(number, f"{why}\n\nThe end of its answer:\n{output[-1500:] or '(no output)'}")
         return {"id": card["id"], "ran": True, "branch": record["branch"], "seconds": record["seconds"]}
 
     def block(self, number, reason):
@@ -240,10 +240,12 @@ class Worker:
                 self.block(number, "\n".join(lines) + f"\n\n{self.clean(output).strip()[-1500:]}")
         if self.git("status", "--porcelain", cwd=tree).strip() or self.git("rev-parse", "HEAD", cwd=tree).strip() != commit:
             self.block(number, "The checks changed files in the worktree, so they did not test the commit.")
-        proof = "\n".join(lines) + f"\nCommit {commit}"
+        proof = "Checks run on this machine:\n" + "\n".join(lines) + f"\nCommit {commit}"
+        if record.get("answer"):
+            proof += f"\n\nThe end of the agent's answer, not checked:\n{record['answer']}"
         self.git("push", "--quiet", "origin", f"{commit}:refs/heads/{record['branch']}", network=True)
         pr = self.open_pr(card, record, proof)
-        self.boards.update(self.boards.card(number), f"Checks run on this machine:\n{proof}\n\nPull request: {pr['url']}")
+        self.boards.update(self.boards.card(number), f"Pull request: {pr['url']}\n\n{proof}")
         self.save({**record, "step": "reported", "commit": commit, "pr": pr})
         return {"id": card["id"], "reported": True, "commit": commit, "pull_request": pr["url"]}
 

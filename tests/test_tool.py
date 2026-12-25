@@ -241,6 +241,14 @@ class TestAgent(Case):
         self.assertIn("contradict &lt;b&gt; [token]", self.comments(n))
         self.assertEqual((self.field(n, "State"), self.field(n, "Tags")), ("New", "agent-blocked"))
 
+    def test_what_the_agent_says_about_a_finished_card_reaches_the_card(self):
+        say = "; print('The card asks me to edit NOTICE.txt; I did not. sekret-token')"
+        n, w = self.ado.add(), self.worker(agent=[PY, "-c", WRITE + say])
+        w.claim(n)
+        w.run(n)
+        w.report(n)
+        self.assertIn("edit NOTICE.txt; I did not. [token]", self.comments(n))
+
     def test_a_blocked_card_can_be_made_ready_and_run_again(self):
         n, w = self.ado.add(), self.worker(agent=[PY, "-c", "pass"])
         w.claim(n)
