@@ -9,6 +9,7 @@
 - **On hosts other than Azure Repos**, `finish` trusts your `merged` command and does not compare commits.
 - **A claim has no time limit.** If a machine stops during a card, remove `agent-working`, add `ready` and set the card back to its first state by hand.
 - After an error, `watch` hands the card back with the reason. The single commands leave it claimed, so that you can fix the cause and repeat the step.
+- Everything the agent leaves in its worktree is committed, except files that git ignores. If your agent runs tests itself, list caches such as `__pycache__` in `.gitignore`.
 - A claimed card can be continued only from the clone that claimed it.
 - `watch` works on one card at a time. For more, run it from several clones.
 - **Cards that change the same lines conflict.** When one is merged, the other pull requests can no longer be merged as they are. Merge the base branch into the card's branch in the card's worktree, commit, and run `report` again: it repeats the checks and updates the same pull request. In Azure Repos, if the conflict is resolved elsewhere and the pull request is merged without a new `report`, `finish` does not accept the card. It goes back to its first state with the tag `agent-blocked`, also if Azure DevOps had already closed it.

@@ -13,6 +13,8 @@ Run every command inside the repository that has the `.ado-board-agent.json` fil
 
 `run`, `report` and `finish` work only in the clone that claimed the card.
 
+`report` stops before the checks if the card's worktree has files that are not committed. New files that the checks create, such as caches and test reports, are deleted from that worktree when the checks have passed. Files that git ignores stay.
+
 ## Options
 
 | Option | Meaning |
@@ -42,7 +44,7 @@ With `--json`, an error is printed as `{"error": "...", "exit": 3}`. Wrong usage
 The card goes back to its first state with the tag `agent-blocked` and the reason in a comment when:
 
 - the agent fails or changes nothing;
-- a check fails, or a check changes files;
+- a check fails, changes a committed file or makes a commit;
 - the pull request was closed without merging (Azure Repos);
 - the merged pull request has commits that the reported checks did not cover (Azure Repos).
 
