@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ado-board-agent"
+description = "Run any coding agent from Azure DevOps Boards cards, through the REST API."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.9"
+dynamic = ["version"]
+
+[project.scripts]
+ado-board-agent = "ado_board_agent.cli:main"
+
+[tool.setuptools]
+packages = ["ado_board_agent"]
+
+[tool.setuptools.dynamic]
+version = { attr = "ado_board_agent.__version__" }
