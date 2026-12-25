@@ -1,0 +1,7 @@
+graft tests
+graft docs
+graft bench
+graft scripts
+global-exclude __pycache__ *.py[cod] .DS_Store
+include CONTRIBUTING.md SECURITY.md
+include .github/workflows/test.yml .github/workflows/suite-gate.yml .github/workflows/release.yml .github/suite-gate-rules.json

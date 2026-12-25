@@ -46,7 +46,7 @@ def main(argv=None):
             try:
                 show(worker.watch_once(), args.json)
             except ApiError as e:
-                log(str(e))
+                print(json.dumps({"error": str(e), "exit": 1}), flush=True) if args.json else log(str(e))
             time.sleep(max(args.interval, 5))
         if args.command == "watch":
             result = worker.watch_once()

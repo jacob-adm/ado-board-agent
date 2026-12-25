@@ -15,3 +15,24 @@
 - On hosts other than Azure Repos, a second `report` runs your `open_pr` command again. If that fails, as `gh pr create` does when the pull request already exists, the tool keeps the address from the first `report`.
 - Worktrees and branches are left in place.
 - At most 200 ready cards are looked at. Windows is not supported.
+
+## What was tested on the real service
+
+On Azure DevOps Services in December 2026, in one project with the Agile process:
+
+- simultaneous claims of one card, from `claim` to one winner;
+- cards from `claim` to a pull request in Azure Repos over HTTPS, with Claude Code and with a scripted agent;
+- `finish` before and after the merge, also when Azure DevOps had already closed the card;
+- cards in Azure DevOps with code in a private GitHub repository, with the settings from the README;
+- a conflict after another merge, resolved and reported again, in Azure Repos and on GitHub.
+
+Tested only against the test server in this repository:
+
+- the Basic and Scrum processes;
+- agents that run too long, and errors in the middle of a card.
+
+Not tested in use:
+
+- Azure Repos over SSH; only the reading of its addresses is tested;
+- Azure DevOps Server, custom processes, and coding agents other than Claude Code;
+- `watch` over a long time on a real project.
