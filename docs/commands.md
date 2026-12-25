@@ -37,7 +37,7 @@ Run every command inside the repository that has the `.ado-board-agent.json` fil
 
 With `--json`, an error is printed as `{"error": "...", "exit": 3}`. Wrong usage (status 2) is always plain text on standard error.
 
-`watch --once` ends with status 0 also when a card was handed back. The reason is on the card.
+`watch` says on standard error when it has claimed a card, when the agent has ended and when the pull request is open. `watch --once` ends with status 0 also when a card was handed back. The reason is on the card.
 
 ## When a card cannot be finished
 
