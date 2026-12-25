@@ -38,7 +38,7 @@ The command is then `ado-board-agent/.venv/bin/ado-board-agent`.
 1. **Claim.** The card moves to its first in-progress state and `ready` becomes `agent-working`. The update carries the revision that was read, so Azure DevOps refuses it if the card has changed since. Two agents cannot claim one card.
 2. **Run.** Your agent starts in a new worktree beside the repository, with the card's text on standard input. The text is marked as written by other people. The tool removes its Azure DevOps token from the agent's environment.
 3. **Report.** Your checks run on the agent's commit. If they pass, the branch is pushed, a pull request is opened, and the result goes on the card. If they fail, nothing is pushed.
-4. **Finish.** The card moves to its finished state only when the pull request is merged. In Azure Repos, the merged commit must also be the one that passed the checks.
+4. **Finish.** The card moves to its finished state only when the pull request is merged. In Azure Repos, the merged commit must also be the one that passed the checks. If "Complete associated work items" is on when the pull request is completed, Azure DevOps closes the card itself. Run `finish` all the same: it makes the same checks, removes `agent-working` and adds the closing comment.
 
 A card that cannot be finished goes back to its first state with the tag `agent-blocked` and the reason in a comment. States and card types are read from the project, so the Basic, Agile, Scrum and custom processes work without settings.
 
