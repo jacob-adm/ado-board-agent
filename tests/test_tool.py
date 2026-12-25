@@ -1,0 +1,341 @@
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from ado_board_agent import cli
+from ado_board_agent.api import ApiError, Boards, to_text
+from ado_board_agent.work import Stop, Worker, load_config, run_command
+from tests.fake_ado import FakeAdo
+
+PY = sys.executable
+CRITERIA = "Microsoft.VSTS.Common.AcceptanceCriteria"
+WRITE = "import pathlib; pathlib.Path('new.txt').write_text('x')"
+
+
+def git(*args, cwd):
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+class Case(unittest.TestCase):
+    process = "Agile"
+
+    def setUp(self):
+        self.ado = FakeAdo(self.process)
+        self.addCleanup(self.ado.close)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name).resolve()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", ADO_TOKEN="sekret-token",
+                   GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
+                   GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid")
+        patch = mock.patch.dict(os.environ, env, clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+        git("init", "-q", "--bare", "-b", "main", "remote.git", cwd=self.folder)
+        self.clones = 0
+        self.root = self.clone()
+        (self.root / "a.txt").write_text("a\n")
+        git("add", "a.txt", cwd=self.root)
+        git("commit", "-qm", "first", cwd=self.root)
+        git("push", "-q", "origin", "main", cwd=self.root)
+        self.log = []
+
+    def clone(self):
+        self.clones += 1
+        name = f"clone{self.clones}"
+        git("clone", "-q", "remote.git", name, cwd=self.folder)
+        git("symbolic-ref", "HEAD", "refs/heads/main", cwd=self.folder / name)
+        return self.folder / name
+
+    def worker(self, root=None, dry_run=False, **config):
+        root = root or self.root
+        settings = {"organization": self.ado.url, "project": "My Project", "agent": [PY, "-c", WRITE],
+                    "checks": [[PY, "-c", "pass"]], "open_pr": [PY, "-c", "print('https://example.invalid/pr/1')"],
+                    "merged": [PY, "-c", "pass"], **config}
+        (root / ".ado-board-agent.json").write_text(json.dumps(settings))
+        loaded = load_config(root)
+        return Worker(root, loaded, Boards(self.ado.url, "My Project", "sekret-token", dry_run, self.log.append),
+                      dry_run, self.log.append)
+
+    def field(self, number, name):
+        return self.ado.cards[number]["fields"][f"System.{name}"]
+
+    def comments(self, number):
+        return "\n".join(self.ado.cards[number]["comments"])
+
+    def stops(self, code, call, *args):
+        with self.assertRaises(Stop) as caught:
+            call(*args)
+        self.assertEqual(caught.exception.code, code, caught.exception)
+        return str(caught.exception)
+
+
+class TestClaim(Case):
+    def test_two_agents_that_read_the_same_card_get_one_claim(self):
+        n = self.ado.add()
+        workers = [self.worker(), self.worker(self.clone())]
+        both_read = threading.Barrier(2, timeout=10)
+        self.ado.after_read = both_read.wait
+        results = []
+
+        def go(worker):
+            try:
+                results.append(worker.claim(n)["claimed"])
+            except Stop as e:
+                results.append(e.code)
+
+        threads = [threading.Thread(target=go, args=(w,)) for w in workers]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        self.assertCountEqual(results, [True, 3])
+        self.assertEqual(self.ado.cards[n]["rev"], 2)
+        self.assertEqual(len(self.ado.cards[n]["comments"]), 1)
+
+    def test_a_claimed_card_cannot_be_claimed_or_run_from_another_clone(self):
+        n = self.ado.add()
+        self.worker().claim(n)
+        other = self.worker(self.clone())
+        self.stops(3, other.claim, n)
+        self.stops(3, other.run, n)
+        self.stops(3, other.next)
+
+    def test_other_tags_stay(self):
+        n = self.ado.add(tags="ui; Ready; urgent")
+        self.worker().claim(n)
+        self.assertEqual(self.field(n, "Tags"), "ui; urgent; agent-working")
+
+    def test_a_card_of_another_project_is_refused(self):
+        n = self.ado.add(project="Other")
+        with self.assertRaises(ApiError):
+            self.worker().claim(n)
+        self.assertEqual(self.ado.writes, [])
+
+    def test_next_is_the_highest_card_with_exactly_the_tag(self):
+        self.ado.add(tags="not-ready")
+        self.ado.add(title="low", **{"Microsoft.VSTS.Common.StackRank": 20.0})
+        self.ado.add(title="high", **{"Microsoft.VSTS.Common.StackRank": 10.0})
+        self.ado.add(title="closed", state="Closed", **{"Microsoft.VSTS.Common.StackRank": 1.0})
+        self.assertEqual(self.worker().next()["title"], "high")
+
+
+class TestWholeCard(Case):
+    def check(self):
+        n, w = self.ado.add(), self.worker()
+        w.claim(n)
+        w.run(n)
+        self.assertEqual(self.field(n, "State"), next(s for s, c in self.ado.states if c == "InProgress"))
+        reported = w.report(n)
+        self.assertIn(reported["commit"], git("ls-remote", str(self.folder / "remote.git"), cwd=self.root))
+        self.assertIn("passed", self.comments(n))
+        self.assertIn("https://example.invalid/pr/1", self.comments(n))
+        w.finish(n)
+        self.assertEqual(self.field(n, "State"), next(s for s, c in self.ado.states if c == "Completed"))
+        self.assertEqual(self.field(n, "Tags"), "")
+        self.assertEqual(git("status", "--porcelain", "--untracked-files=no", cwd=self.root), "")
+
+    def test_ready_to_finished(self):
+        self.check()
+
+
+class TestWholeCardBasic(TestWholeCard):
+    process = "Basic"
+
+
+class TestWholeCardScrum(TestWholeCard):
+    process = "Scrum"
+
+
+class TestNoFalseFinish(Case):
+    def test_failed_checks_block_the_card_and_push_nothing(self):
+        n, w = self.ado.add(), self.worker(checks=[[PY, "-c", "print('two is not three'); raise SystemExit(1)"]])
+        w.claim(n)
+        w.run(n)
+        self.stops(4, w.report, n)
+        self.assertEqual((self.field(n, "State"), self.field(n, "Tags")), ("New", "agent-blocked"))
+        self.assertIn("two is not three", self.comments(n))
+        self.assertNotIn("card/", git("ls-remote", str(self.folder / "remote.git"), cwd=self.root))
+        self.stops(3, w.finish, n)
+
+    def test_an_unmerged_pull_request_does_not_finish(self):
+        n, w = self.ado.add(), self.worker(merged=[PY, "-c", "raise SystemExit(1)"])
+        w.claim(n)
+        w.run(n)
+        self.stops(4, w.finish, n)
+        w.report(n)
+        self.stops(4, w.finish, n)
+        self.assertEqual(self.field(n, "State"), "Active")
+
+    def test_checks_that_change_files_prove_nothing(self):
+        n, w = self.ado.add(), self.worker(checks=[[PY, "-c", "open('made-by-check.txt', 'w').close()"]])
+        w.claim(n)
+        w.run(n)
+        self.assertIn("changed files", self.stops(4, w.report, n))
+
+    def test_no_checks_configured_is_an_error(self):
+        n, w = self.ado.add(), self.worker(checks=[])
+        w.claim(n)
+        w.run(n)
+        self.assertIn("checks", self.stops(1, w.report, n))
+
+    def azure(self, status, same_commit):
+        n, w = self.ado.add(), self.worker()
+        w.azure_repo = lambda: "repo"
+        w.claim(n)
+        with mock.patch.object(w, "git", side_effect=lambda *a, network=False, **k: Worker.git(w, *a, **k)):
+            w.run(n)
+            commit = w.report(n)["commit"]
+        self.assertEqual(self.ado.prs[1]["workItemRefs"], [{"id": str(n)}])
+        self.ado.prs[1].update(status=status, lastMergeSourceCommit={"commitId": commit if same_commit else "0" * 40})
+        return n, w
+
+    def test_azure_repos_merged_pull_request_finishes(self):
+        n, w = self.azure("completed", True)
+        w.finish(n)
+        self.assertEqual(self.field(n, "State"), "Closed")
+
+    def test_azure_repos_commit_added_after_the_checks_is_not_finished(self):
+        n, w = self.azure("completed", False)
+        self.stops(4, w.finish, n)
+        self.assertEqual(self.field(n, "Tags"), "agent-blocked")
+
+    def test_azure_repos_open_and_abandoned_pull_requests_do_not_finish(self):
+        n, w = self.azure("active", True)
+        self.stops(4, w.finish, n)
+        self.assertEqual(self.field(n, "State"), "Active")
+        self.ado.prs[1]["status"] = "abandoned"
+        self.stops(4, w.finish, n)
+        self.assertEqual(self.field(n, "Tags"), "agent-blocked")
+
+
+class TestAgent(Case):
+    def test_gets_the_card_as_marked_text_and_no_token(self):
+        out = self.folder / "seen.json"
+        code = (f"import sys,os,json,pathlib; pathlib.Path({str(out)!r}).write_text(json.dumps("
+                "[sys.stdin.read(), dict(os.environ), os.getcwd()])); " + WRITE)
+        n = self.ado.add(**{"System.Description": "<p>Do &lt;this&gt;</p>", CRITERIA: "<ul><li>one</li><li>two</li></ul>"})
+        w = self.worker(agent=[PY, "-c", code])
+        w.claim(n)
+        w.run(n)
+        prompt, env, cwd = json.loads(out.read_text())
+        mark = [line for line in prompt.splitlines() if len(line) == 16 and " " not in line]
+        self.assertEqual(len(mark), 2)
+        inside = prompt.split(mark[0] + "\n")[1]
+        self.assertIn("Do <this>", inside)
+        self.assertIn("- one\n- two", inside)
+        self.assertNotIn("sekret-token", json.dumps(env))
+        self.assertEqual(Path(cwd).parent.name, "clone1-cards")
+
+    def test_no_change_blocks_with_the_agents_answer_and_without_the_token(self):
+        n, w = self.ado.add(), self.worker(agent=[PY, "-c", "print('criteria 1 and 2 contradict <b> sekret-token')"])
+        w.claim(n)
+        self.stops(4, w.run, n)
+        self.assertIn("contradict &lt;b&gt; [token]", self.comments(n))
+        self.assertEqual((self.field(n, "State"), self.field(n, "Tags")), ("New", "agent-blocked"))
+
+    def test_a_blocked_card_can_be_made_ready_and_run_again(self):
+        n, w = self.ado.add(), self.worker(agent=[PY, "-c", "pass"])
+        w.claim(n)
+        self.stops(4, w.run, n)
+        self.ado.cards[n]["fields"]["System.Tags"] = "ready"
+        w = self.worker()
+        w.claim(n)
+        self.assertTrue(w.run(n)["ran"])
+
+    def test_an_agent_that_runs_too_long_is_ended_with_its_children(self):
+        late = self.folder / "late.txt"
+        child = f"import time,pathlib; time.sleep(2); pathlib.Path({str(late)!r}).write_text('x')"
+        parent = f"import subprocess,sys; subprocess.run([sys.executable, '-c', {child!r}])"
+        code, output = run_command([PY, "-c", parent], self.root, 0.01)
+        self.assertEqual(code, 124)
+        threading.Event().wait(2)
+        self.assertFalse(late.exists())
+
+
+class TestSafety(Case):
+    def test_dry_run_sends_no_write_and_starts_nothing(self):
+        n, w = self.ado.add(), self.worker(dry_run=True)
+        w.next()
+        w.claim(n)
+        w.run(n)
+        w.report(n)
+        w.watch_once()
+        self.assertEqual(self.ado.writes, [])
+        self.assertFalse(w.store.exists())
+        self.assertFalse((self.folder / "clone1-cards").exists())
+        self.assertIn("would send PATCH", "\n".join(self.log))
+
+    def test_dry_run_of_finish_changes_nothing(self):
+        n, w = self.ado.add(), self.worker()
+        w.claim(n)
+        w.run(n)
+        w.report(n)
+        before = len(self.ado.writes)
+        self.worker(dry_run=True).finish(n)
+        self.assertEqual(len(self.ado.writes), before)
+        self.assertEqual(w.record(n)["step"], "reported")
+
+    def test_a_redirect_is_not_followed(self):
+        self.ado.redirect = True
+        with self.assertRaisesRegex(ApiError, "check the token"):
+            Boards(self.ado.url, "My Project", "x").card(1)
+
+    def test_plain_http_is_refused(self):
+        with self.assertRaises(ApiError):
+            Boards("http://dev.example.invalid/org", "P", "x")
+
+    def test_azure_repo_needs_this_organization_and_project(self):
+        w = self.worker()
+        w.boards.url = "https://dev.azure.com/org"
+        for url, name in (("https://user@dev.azure.com/org/My%20Project/_git/repo", "repo"),
+                          ("https://dev.azure.com/org/Other/_git/repo", ""),
+                          ("https://dev.azure.com.example.invalid/org/My%20Project/_git/repo", ""),
+                          ("https://github.com/org/repo", "")):
+            git("remote", "set-url", "origin", url, cwd=self.root)
+            self.assertEqual(w.azure_repo(), name, url)
+
+    def test_card_text_from_html(self):
+        self.assertEqual(to_text("<div>a&nbsp;&amp; b</div><div>c<br>d</div><ul><li><p>e</p></li></ul>"), "a & b\nc\nd\n- e")
+
+
+class TestCli(Case):
+    def call(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        here = os.getcwd()
+        os.chdir(self.root)
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = cli.main(list(args))
+        finally:
+            os.chdir(here)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_json_answers_and_exit_codes(self):
+        self.worker()
+        code, out, _ = self.call("next", "--json")
+        self.assertEqual((code, json.loads(out)["exit"]), (3, 3))
+        n = self.ado.add()
+        code, out, _ = self.call("next", "--json")
+        self.assertEqual((code, json.loads(out)["id"]), (0, n))
+        code, out, _ = self.call("watch", "--once", "--json")
+        self.assertEqual((code, json.loads(out)["done"][0]["reported"]), (0, True))
+        code, out, _ = self.call("watch", "--once", "--json")
+        self.assertEqual(json.loads(out)["done"], [{"id": n, "finished": True}])
+
+    def test_a_wrong_setting_is_named(self):
+        (self.root / ".ado-board-agent.json").write_text('{"organisation": "x"}')
+        code, _, err = self.call("next")
+        self.assertEqual(code, 1)
+        self.assertIn("organisation", err)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -48,3 +48,8 @@ With two runs per case this finds large differences only. It does not support a 
 - The finished state is the last state of the project's process. In the Agile process that is Closed, so "Done" above means Closed there.
 - In D and D2 each session has its own clone and is given the card's number.
 - The trial of case A counts as its first run.
+
+2026-12-25, before the runs of ado-board-agent:
+
+- ado-board-agent never merges, so its runs do not follow each other. Every run starts from the branch `baseline`, the repository's first commit, and the hidden tests run on the branch of its pull request. The second-round cards are used as before.
+- Its coding agent is Claude Code with the same model, without a plugin.
