@@ -200,6 +200,24 @@ class TestNoFalseFinish(Case):
         w.finish(n)
         self.assertEqual(self.field(n, "State"), "Closed")
 
+    def test_a_repository_that_a_check_creates_is_removed(self):
+        n, w = self.ado.add(), self.worker(checks=[["git", "init", "-q", "fixture"], ["git", "-C", "fixture", "commit", "-q", "--allow-empty", "-m", "x"]])
+        w.claim(n)
+        w.run(n)
+        w.report(n)
+        self.assertFalse((Path(w.record(n)["worktree"]) / "fixture").exists())
+        w.report(n)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can delete everything")
+    def test_files_that_cannot_be_deleted_do_not_block_the_card(self):
+        create = "import os; os.makedirs('m/x'); open('m/x/f', 'w').close(); os.chmod('m/x', 0o555)"
+        n, w = self.ado.add(), self.worker(checks=[[PY, "-c", create]])
+        w.claim(n)
+        w.run(n)
+        self.addCleanup(lambda: (Path(w.record(n)["worktree"]) / "m" / "x").chmod(0o755))
+        self.assertTrue(w.report(n)["reported"])
+        self.assertIn("m/x/f", "\n".join(self.log))
+
     def test_work_that_is_not_committed_stops_report_before_the_checks(self):
         n, w = self.ado.add(), self.worker(checks=[[PY, "-c", "open('ran.txt', 'w').close()"]])
         w.claim(n)

@@ -300,7 +300,10 @@ class Worker:
         changed = self.changed_files(tree, "no")
         if changed:
             self.block(number, f"The checks changed committed files, so they did not test the commit: {changed}")
-        self.git("clean", "-fdq", cwd=tree)  # caches and reports of the checks: there were no loose files before them
+        try:  # caches and reports of the checks: there were no loose files before them
+            self.git("clean", "-ffdq", cwd=tree)
+        except Stop as e:  # the commit is pushed by its name, so a file left behind cannot change it
+            self.log(f"card {number}: not all files that the checks created could be deleted: {e}")
         proof = "Checks run on this machine:\n" + "\n".join(lines) + f"\nCommit {commit}"
         if record.get("answer"):
             proof += f"\n\nThe end of the agent's answer, not checked:\n{record['answer']}"
