@@ -396,6 +396,37 @@ class TestAgent(Case):
             self.assertIn("agent-blocked", self.field(n, "Tags"))
             check(self.comments(n))
 
+    def test_links_and_relative_paths_are_not_taken_for_local_folders(self):
+        w = self.worker()
+        w.root = Path("/app")
+        link = "https://dev.azure.com/org/app/_git/app/pullrequest/12"
+        record = {"worktree": "/app-cards/1-ab", "pr": {"url": link}}
+        same = f"{link} src/app/page.tsx https://app/x https://app.example.com /app.old/x /apple"
+        self.assertEqual(w.public(same, record), same)
+        self.assertEqual(w.public("ls /app/x '/app' file:///app/y /app-cards/1-ab/z", record),
+                         "ls [repository]/x '[repository]' file://[repository]/y [worktree]/z")
+        w.root = Path("/work/org")  # two folders, so a match inside another word counts, but never in the link
+        record["pr"]["url"] = "https://example.com/work/org/pull/1"
+        self.assertEqual(w.public("-I/work/org/include https://example.com/work/org/pull/1", record),
+                         "-I[repository]/include https://example.com/work/org/pull/1")
+
+    def test_local_folders_are_removed_from_git_errors_before_they_are_shortened(self):
+        w = self.worker()
+        half = len(str(self.root)) // 2
+        message = f"{self.root}/" + "y" * (400 - half - 1)
+        with mock.patch("ado_board_agent.work.subprocess.run", return_value=mock.Mock(returncode=1, stderr=message)):
+            self.assertNotIn(str(self.root)[-half + 1:], self.stops(1, w.git, "push"))
+
+    def test_a_commit_hook_that_reformats_files_does_not_lose_the_work(self):
+        hook = self.root / ".git" / "hooks" / "pre-commit"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\ngrep -q formatted new.txt && exit 0\necho formatted > new.txt\nexit 1\n")
+        hook.chmod(0o755)
+        n, w = self.ado.add(), self.worker()
+        w.claim(n)
+        w.run(n)
+        self.assertEqual(git("show", "HEAD:new.txt", cwd=w.record(n)["worktree"]), "formatted")
+
     def test_a_blocked_card_can_be_made_ready_and_run_again(self):
         n, w = self.ado.add(), self.worker(agent=[PY, "-c", "pass"])
         w.claim(n)

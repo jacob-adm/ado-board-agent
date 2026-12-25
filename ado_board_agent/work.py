@@ -106,7 +106,8 @@ class Worker:
                        GIT_CONFIG_VALUE_0="Authorization: " + self.boards.auth())
         p = subprocess.run(["git", *args], cwd=cwd or self.root, env=env, capture_output=True, text=True, errors="replace")
         if p.returncode:
-            raise Stop(f"git {next(a for a in args if a != '-c' and not a.startswith('core.'))} failed: {self.clean(p.stderr.strip())[-400:]}")
+            raise Stop(f"git {next(a for a in args if a != '-c' and not a.startswith('core.'))} failed: "
+                       + self.public(p.stderr, {"worktree": str(cwd or f"{self.root}-cards")}).strip()[-400:])
         return p.stdout
 
     def origin(self):
@@ -144,11 +145,16 @@ class Worker:
 
     def public(self, text, record):
         """The text without secrets and without the folders of this machine, for cards and pull requests."""
+        link = (record.get("pr") or {}).get("url")
+        if link and link in text:
+            return link.join(self.public(part, {**record, "pr": None}) for part in text.split(link))
         text = self.clean(text)
         folders = [(record["worktree"], "[worktree]"), (str(self.root), "[repository]")]
         folders += [(str(home), "~") for home in (Path.home().resolve(), Path.home()) if len(home.parts) > 1]
         for folder, name in folders:
-            text = re.sub(re.escape(folder) + r"(?![\w-])", lambda m, name=name: name, text)
+            # A single folder such as /app is private to nobody and may be a part of a relative path or a link.
+            before = r"(?<![\w.~-])(?<!:/)" if folder.count("/") == 1 else ""
+            text = re.sub(before + re.escape(folder) + r"(?![\w-]|\.\w)", lambda m, name=name: name, text)
         return text
 
     # What this clone knows about a card
@@ -237,9 +243,10 @@ class Worker:
     def prompt(self, card):
         mark = secrets.token_hex(8)
         return (f"Work on the card below in this git worktree. Meet every acceptance criterion and add tests for them.\n"
-                "Leave your changes in the files. When you end, everything here is committed for you, the checks are run and "
-                "a pull request is opened. So you need no permission to commit or to run tests, and work that is not "
-                "committed or tested yet is not a problem to report.\n"
+                "If you are allowed to commit, do it, so that you see what a commit hook says. If not, leave your changes in "
+                "the files. When you end, everything that is left here is committed for you, the checks are run and a pull "
+                "request is opened. So ask for no permission to commit or to run tests, and do not report work as unfinished "
+                "because it is not committed or tested yet.\n"
                 "Do not push, merge, open a pull request or change the card.\n"
                 "End with a short note for the reviewer: what you changed and what to look at.\n"
                 "If the criteria contradict each other or cannot be met, change nothing and say why.\n\n"
@@ -266,8 +273,13 @@ class Worker:
         code, output = run_command(self.config["agent"], tree, self.config["agent_minutes"], self.prompt(card))
         output = self.public(output, record).strip()
         if self.git("status", "--porcelain", cwd=tree).strip():
+            commit = ("commit", "--quiet", "-m", f"Card {card['id']}: {card['title']}")
             self.git("add", "--all", cwd=tree)
-            self.git("commit", "--quiet", "-m", f"Card {card['id']}: {card['title']}", cwd=tree)
+            try:
+                self.git(*commit, cwd=tree)
+            except Stop:  # a hook that formats files stops the first commit and accepts the second
+                self.git("add", "--all", cwd=tree)
+                self.git(*commit, cwd=tree)
         changed = self.git("rev-parse", "HEAD", cwd=tree).strip() != record["start"]
         record.update(step="ran", agent_exit=code, seconds=round(time.time() - started), answer=output[-1500:])
         self.save(record)
