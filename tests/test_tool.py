@@ -176,10 +176,58 @@ class TestNoFalseFinish(Case):
         self.assertEqual(self.field(n, "State"), "Active")
 
     def test_checks_that_change_files_prove_nothing(self):
-        n, w = self.ado.add(), self.worker(checks=[[PY, "-c", "open('made-by-check.txt', 'w').close()"]])
+        n, w = self.ado.add(), self.worker(checks=[[PY, "-c", "open('a.txt', 'w').close()"]])
         w.claim(n)
         w.run(n)
-        self.assertIn("changed files", self.stops(4, w.report, n))
+        self.assertRegex(self.stops(4, w.report, n), "changed committed files.*a.txt")
+        self.assertIn("a.txt", self.comments(n))
+
+    def test_a_check_that_commits_proves_nothing(self):
+        n, w = self.ado.add(), self.worker(checks=[["git", "commit", "-q", "--allow-empty", "-m", "by the check"]])
+        w.claim(n)
+        w.run(n)
+        self.assertIn("made a commit", self.stops(4, w.report, n))
+
+    def test_files_that_checks_create_do_not_block_and_are_removed(self):
+        create = "import os; os.makedirs('__pycache__/deep'); open('__pycache__/deep/x.pyc', 'w').close(); open('report é.xml', 'w').close()"
+        n, w = self.ado.add(), self.worker(checks=[[PY, "-c", create]])
+        w.claim(n)
+        w.run(n)
+        commit, tree = w.report(n)["commit"], w.record(n)["worktree"]
+        self.assertEqual(git("status", "--porcelain", "--untracked-files=all", cwd=tree), "")
+        self.assertEqual(git("show", "--name-only", "--format=", commit, cwd=tree), "new.txt")
+        w.report(n)
+        w.finish(n)
+        self.assertEqual(self.field(n, "State"), "Closed")
+
+    def test_a_repository_that_a_check_creates_is_removed(self):
+        n, w = self.ado.add(), self.worker(checks=[["git", "init", "-q", "fixture"], ["git", "-C", "fixture", "commit", "-q", "--allow-empty", "-m", "x"]])
+        w.claim(n)
+        w.run(n)
+        w.report(n)
+        self.assertFalse((Path(w.record(n)["worktree"]) / "fixture").exists())
+        w.report(n)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can delete everything")
+    def test_files_that_cannot_be_deleted_do_not_block_the_card(self):
+        create = "import os; os.makedirs('m/x'); open('m/x/f', 'w').close(); os.chmod('m/x', 0o555)"
+        n, w = self.ado.add(), self.worker(checks=[[PY, "-c", create]])
+        w.claim(n)
+        w.run(n)
+        self.addCleanup(lambda: (Path(w.record(n)["worktree"]) / "m" / "x").chmod(0o755))
+        self.assertTrue(w.report(n)["reported"])
+        self.assertIn("m/x/f", "\n".join(self.log))
+
+    def test_work_that_is_not_committed_stops_report_before_the_checks(self):
+        n, w = self.ado.add(), self.worker(checks=[[PY, "-c", "open('ran.txt', 'w').close()"]])
+        w.claim(n)
+        w.run(n)
+        tree = Path(w.record(n)["worktree"])
+        (tree / "forgotten.txt").write_text("x")
+        self.assertRegex(self.stops(1, w.report, n), "not committed.*forgotten.txt")
+        self.assertTrue((tree / "forgotten.txt").exists())
+        self.assertFalse((tree / "ran.txt").exists())
+        self.assertEqual(self.field(n, "Tags"), "agent-working")
 
     def test_no_checks_configured_is_an_error(self):
         n, w = self.ado.add(), self.worker(checks=[])

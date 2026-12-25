@@ -270,6 +270,12 @@ class Worker:
         self.save({**{k: v for k, v in record.items() if k != "error"}, "step": "blocked"})
         raise Stop(f"card {number} is blocked: {reason.splitlines()[0]}", NOT_DONE)
 
+    def changed_files(self, tree, untracked):
+        """The first files in the worktree that differ from its commit, as text; empty if none does."""
+        output = self.git("status", "--porcelain", "-z", "--no-renames", f"--untracked-files={untracked}", cwd=tree)
+        names = [entry[3:] for entry in output.split("\0") if entry]
+        return ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+
     def report(self, number):
         if self.dry_run:
             self.log(f"would run the checks {json.dumps(self.config['checks'])}, push the branch and open a pull request")
@@ -279,6 +285,9 @@ class Worker:
         if record["step"] not in ("ran", "reported"):
             raise Stop(f"card {number} has not been run yet")
         tree = Path(record["worktree"])
+        loose = self.changed_files(tree, "all")
+        if loose:
+            raise Stop(f"card {number}: the worktree has files that are not committed: {loose}. Commit or remove them, then run report again")
         commit = self.git("rev-parse", "HEAD", cwd=tree).strip()
         lines = []
         for command in self.config["checks"]:
@@ -286,8 +295,15 @@ class Worker:
             lines.append(f"{'passed' if code == 0 else f'FAILED (exit code {code})'}: {' '.join(command)}")
             if code:
                 self.block(number, "\n".join(lines) + f"\n\n{self.clean(output).strip()[-1500:]}")
-        if self.git("status", "--porcelain", cwd=tree).strip() or self.git("rev-parse", "HEAD", cwd=tree).strip() != commit:
-            self.block(number, "The checks changed files in the worktree, so they did not test the commit.")
+        if self.git("rev-parse", "HEAD", cwd=tree).strip() != commit:
+            self.block(number, "The checks made a commit, so they did not test the one to report.")
+        changed = self.changed_files(tree, "no")
+        if changed:
+            self.block(number, f"The checks changed committed files, so they did not test the commit: {changed}")
+        try:  # caches and reports of the checks: there were no loose files before them
+            self.git("clean", "-ffdq", cwd=tree)
+        except Stop as e:  # the commit is pushed by its name, so a file left behind cannot change it
+            self.log(f"card {number}: not all files that the checks created could be deleted: {e}")
         proof = "Checks run on this machine:\n" + "\n".join(lines) + f"\nCommit {commit}"
         if record.get("answer"):
             proof += f"\n\nThe end of the agent's answer, not checked:\n{record['answer']}"
