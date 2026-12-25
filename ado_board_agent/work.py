@@ -331,7 +331,7 @@ class Worker:
             self.log(f"card {number}: not all files that the checks created could be deleted: {e}")
         proof = "Checks run on this machine:\n" + "\n".join(lines) + f"\nCommit {commit}"
         if record.get("answer"):
-            proof += f"\n\nThe end of the agent's answer, not checked:\n{record['answer']}"
+            proof += f"\n\nThe end of the agent's answer, written before the checks ran and not verified:\n{record['answer']}"
         proof = self.public(proof, record)
         self.git("push", "--quiet", "origin", f"{commit}:refs/heads/{record['branch']}", network=True)
         pr = self.open_pr(card, record, proof)
