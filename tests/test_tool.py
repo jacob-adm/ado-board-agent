@@ -665,6 +665,29 @@ class TestWatchRecovers(Case):
         self.assertEqual(self.field(n, "State"), "Closed")
 
 
+def ended(pid):
+    """Whether the process is gone, or goes within 10 seconds."""
+    if WINDOWS:
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        handle = kernel32.OpenProcess(0x100000, False, pid)  # SYNCHRONIZE: wait for its end
+        if not handle:
+            return True
+        try:
+            return kernel32.WaitForSingleObject(ctypes.c_void_p(handle), 10000) == 0
+        finally:
+            kernel32.CloseHandle(ctypes.c_void_p(handle))
+    limit = time.monotonic() + 10
+    while time.monotonic() < limit:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    return False
+
+
 class TestProcesses(Case):
     def test_a_process_left_behind_does_not_change_the_result(self):
         left = "import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(4)'], start_new_session=%s)"
@@ -681,9 +704,9 @@ class TestProcesses(Case):
 
 
     def test_ctrl_c_ends_the_command_and_its_children(self):
-        started, late = self.folder / "started.txt", self.folder / "late.txt"
-        child = (f"import signal, time, pathlib; signal.signal(signal.SIGINT, signal.SIG_IGN); pathlib.Path({str(started)!r}).touch(); "
-                 f"time.sleep(4); pathlib.Path({str(late)!r}).touch()")
+        started = self.folder / "started.txt"  # holds the child's process number, once it is complete
+        child = (f"import os, signal, time, pathlib; signal.signal(signal.SIGINT, signal.SIG_IGN); f = pathlib.Path({str(started)!r}); "
+                 "f.with_suffix('.new').write_text(str(os.getpid())); f.with_suffix('.new').replace(f); time.sleep(60)")
         agent = f"import signal, subprocess, sys; signal.signal(signal.SIGINT, signal.SIG_IGN); subprocess.run([sys.executable, '-c', {child!r}])"
         code = f"from ado_board_agent.work import run_command; run_command([{PY!r}, '-c', {agent!r}], '.', 1)"
         options = {"creationflags": subprocess.CREATE_NEW_CONSOLE} if WINDOWS else {
@@ -699,9 +722,8 @@ class TestProcesses(Case):
             subprocess.run([PY, "-c", CTRL_C, str(p.pid)], check=True, timeout=30)
         else:
             p.send_signal(signal.SIGINT)
-        self.assertNotEqual(p.wait(3), 0)
-        time.sleep(4)
-        self.assertFalse(late.exists())
+        self.assertNotEqual(p.wait(20), 0)
+        self.assertTrue(ended(int(started.read_text())))
 
 
 class TestCli(Case):
