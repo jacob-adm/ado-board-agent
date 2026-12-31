@@ -14,6 +14,7 @@ kernel32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
 kernel32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
 kernel32.QueryInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p)
 kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+kernel32.GetShortPathNameW.argtypes = (wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
 ntdll = ctypes.WinDLL("ntdll")
 ntdll.NtResumeProcess.argtypes = (wintypes.HANDLE,)
 
@@ -21,6 +22,13 @@ ntdll.NtResumeProcess.argtypes = (wintypes.HANDLE,)
 class Accounting(ctypes.Structure):
     _fields_ = [("times", ctypes.c_int64 * 4), ("faults", wintypes.DWORD), ("total", wintypes.DWORD),
                 ("active", wintypes.DWORD), ("terminated", wintypes.DWORD)]
+
+
+def short_name(folder):
+    """The last part of a folder as Windows shortens it, such as JONATH~1, or as it is if there is no short form."""
+    found = ctypes.create_unicode_buffer(32768)
+    kernel32.GetShortPathNameW(folder, found, len(found))
+    return os.path.basename((found.value or folder).rstrip("\\/"))
 
 
 def program(name, cwd=None):

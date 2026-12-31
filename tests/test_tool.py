@@ -419,6 +419,22 @@ class TestAgent(Case):
                             ("file:///C:/work/org-cards/1-ab/a", "file:///[worktree]/a"), ("C:\\work\\organ", "C:\\work\\organ")):
             self.assertEqual(w.public(text, record), shown)
 
+    @unittest.skipUnless(WINDOWS, "these are Windows paths")
+    def test_short_and_garbled_windows_folders_are_replaced(self):
+        w = self.worker()
+        w.root = self.folder / "Jos\u00e9 with a long name"
+        w.root.mkdir()
+        record = {"worktree": "C:\\none"}
+        path = str(w.root / "a.txt")
+        for text in (path, json.dumps(path), path.encode("cp1252").decode("utf-8", "replace"),
+                     path.encode("cp850").decode("utf-8", "replace"), path.encode("ascii", "replace").decode()):
+            self.assertIn("[repository]", w.public(text, record))
+            self.assertNotIn("Jos", w.public(text, record))
+        from ado_board_agent.windows import short_name
+        with mock.patch("ado_board_agent.work.short_name", side_effect=lambda f: "JOSWIT~1" if f == str(w.root) else short_name(f)):
+            self.assertEqual(w.public(str(self.folder / "JOSWIT~1" / "a.txt"), record), "[repository]\\a.txt")
+        self.assertEqual(short_name("C:\\Program Files").upper(), "PROGRA~1")
+
     @unittest.skipIf(WINDOWS, "these are Unix paths")
     def test_links_and_relative_paths_are_not_taken_for_local_folders(self):
         w = self.worker()

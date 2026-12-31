@@ -13,7 +13,7 @@ from pathlib import Path
 from .api import ApiError, Conflict
 
 if os.name == "nt":
-    from .windows import program, start
+    from .windows import program, short_name, start
 else:
     def program(name, cwd=None):
         return name
@@ -109,7 +109,12 @@ def folder_pattern(folder):
     """A regular expression for a folder of this machine in the output of a program."""
     if os.name == "nt":
         # One folder can be written as C:\work, C:/work, C:\\work (in JSON) and /c/work (in the shell of Git).
-        parts = [re.escape(x) for x in re.split(r"[\\/]+", folder)]
+        # Any part can be in its short form, and letters outside ASCII can be escaped or garbled in the output.
+        names, parts = re.split(r"[\\/]+", folder), []
+        for i, name in enumerate(names):
+            forms = {name, short_name("\\".join(names[:i + 1]))} if i and name else {name}
+            parts.append("(?:" + "|".join(re.sub(r"[^\x00-\x7f]+", lambda m: (
+                r"(?:\\+(?:u[0-9a-f]{4}|x[0-9a-f]{2})|[^\\/\r\n]){1,%d}" % (4 * len(m.group()))), re.escape(form)) for form in sorted(forms)) + ")")
         if folder[1:2] == ":":
             parts[0] = f"(?:{folder[0]}:|/{folder[0]})"
         return "(?i:" + r"[\\/]+".join(parts) + ")"
