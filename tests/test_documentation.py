@@ -41,11 +41,11 @@ class TestDocumentation(unittest.TestCase):
 
     def test_every_command_and_setting_is_documented(self):
         commands = next(a for a in cli.parser()._actions if a.dest == "command").choices
-        readme, reference = (ROOT / "README.md").read_text(), (ROOT / "docs" / "commands.md").read_text()
+        readme, reference = (ROOT / "README.md").read_text(encoding="utf-8"), (ROOT / "docs" / "commands.md").read_text(encoding="utf-8")
         for name in commands:
             self.assertIn(f"ado-board-agent {name}", readme)
             self.assertIn(f"| `{name}", reference)
-        settings = (ROOT / "docs" / "settings.md").read_text()
+        settings = (ROOT / "docs" / "settings.md").read_text(encoding="utf-8")
         self.assertEqual(set(re.findall(r"^\| `(\w+)` \|", settings, re.M)), set(DEFAULTS))
 
 

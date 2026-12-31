@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -12,17 +13,29 @@ from pathlib import Path
 from unittest import mock
 
 from ado_board_agent import cli
-from ado_board_agent.api import ApiError, Boards, to_text
+from ado_board_agent.api import ApiError, Boards, read_token, to_text
 from ado_board_agent.work import Stop, Worker, load_config, run_command
 from tests.fake_ado import FakeAdo
 
 PY = sys.executable
+WINDOWS = os.name == "nt"
 CRITERIA = "Microsoft.VSTS.Common.AcceptanceCriteria"
+ROOT = Path(__file__).resolve().parent.parent
+CTRL_C = """import ctypes, sys, time
+windows = ctypes.windll.kernel32
+windows.FreeConsole()
+if not windows.AttachConsole(int(sys.argv[1])):
+    sys.exit('no console')
+windows.SetConsoleCtrlHandler(None, True)
+if not windows.GenerateConsoleCtrlEvent(0, 0):
+    sys.exit('not sent')
+time.sleep(1)
+"""
 WRITE = "import pathlib; pathlib.Path('new.txt').write_text('x')"
 
 
 def git(*args, cwd):
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, encoding="utf-8").stdout.strip()
 
 
 class Case(unittest.TestCase):
@@ -208,7 +221,8 @@ class TestNoFalseFinish(Case):
         self.assertFalse((Path(w.record(n)["worktree"]) / "fixture").exists())
         w.report(n)
 
-    @unittest.skipIf(os.geteuid() == 0, "root can delete everything")
+    @unittest.skipIf(WINDOWS, "Windows has no folder whose files cannot be deleted by its owner")
+    @unittest.skipIf(not WINDOWS and os.geteuid() == 0, "root can delete everything")
     def test_files_that_cannot_be_deleted_do_not_block_the_card(self):
         create = "import os; os.makedirs('m/x'); open('m/x/f', 'w').close(); os.chmod('m/x', 0o555)"
         n, w = self.ado.add(), self.worker(checks=[[PY, "-c", create]])
@@ -396,6 +410,16 @@ class TestAgent(Case):
             self.assertIn("agent-blocked", self.field(n, "Tags"))
             check(self.comments(n))
 
+    @unittest.skipUnless(WINDOWS, "these are Windows paths")
+    def test_every_way_to_write_a_windows_folder_is_replaced(self):
+        w = self.worker()
+        w.root, record = Path("C:\\work\\org"), {"worktree": "C:\\work\\org-cards\\1-ab"}
+        for text, shown in (("C:\\work\\org\\a.txt", "[repository]\\a.txt"), ("c:/Work/org/a.txt", "[repository]/a.txt"),
+                            ("C:\\\\work\\\\org\\\\a.txt", "[repository]\\\\a.txt"), ("/c/work/org/a.txt", "[repository]/a.txt"),
+                            ("file:///C:/work/org-cards/1-ab/a", "file:///[worktree]/a"), ("C:\\work\\organ", "C:\\work\\organ")):
+            self.assertEqual(w.public(text, record), shown)
+
+    @unittest.skipIf(WINDOWS, "these are Unix paths")
     def test_links_and_relative_paths_are_not_taken_for_local_folders(self):
         w = self.worker()
         w.root = Path("/app")
@@ -420,7 +444,7 @@ class TestAgent(Case):
     def test_a_commit_hook_that_reformats_files_does_not_lose_the_work(self):
         hook = self.root / ".git" / "hooks" / "pre-commit"
         hook.parent.mkdir(exist_ok=True)
-        hook.write_text("#!/bin/sh\ngrep -q formatted new.txt && exit 0\necho formatted > new.txt\nexit 1\n")
+        hook.write_bytes(b"#!/bin/sh\ngrep -q formatted new.txt && exit 0\necho formatted > new.txt\nexit 1\n")
         hook.chmod(0o755)
         n, w = self.ado.add(), self.worker()
         w.claim(n)
@@ -512,14 +536,65 @@ class TestSafety(Case):
 
     def test_hooks_written_by_the_agent_do_not_see_the_token(self):
         seen = self.folder / "seen.txt"
-        hook = f"#!/bin/sh\nenv > {seen}\n"
-        code = (WRITE + f"; p = pathlib.Path('hooks/pre-commit'); p.parent.mkdir(); p.write_text({hook!r}); p.chmod(0o755)")
+        hook = f"#!/bin/sh\nenv > '{seen.as_posix()}'\n".encode()
+        code = (WRITE + f"; p = pathlib.Path('hooks/pre-commit'); p.parent.mkdir(); p.write_bytes({hook!r}); p.chmod(0o755)")
         git("config", "core.hooksPath", "hooks", cwd=self.root)
         n, w = self.ado.add(), self.worker(agent=[PY, "-c", code])
         w.claim(n)
         w.run(n)
         self.assertTrue(seen.exists())
         self.assertNotIn("sekret-token", seen.read_text())
+
+
+    def test_no_hook_runs_when_the_token_is_in_the_environment(self):
+        hook = self.root / ".git" / "hooks" / "pre-commit"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_bytes(b"#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        w = self.worker()
+        self.stops(1, w.git, "commit", "--allow-empty", "-m", "x")
+        w.azure_repo, w.origin = lambda: "repo", lambda: "https://dev.azure.com/org/p/_git/repo"
+        w.git("commit", "--allow-empty", "-m", "x", network=True)
+
+    def test_a_title_cannot_add_a_command(self):
+        """On Windows a .cmd file is run by a shell, which reads & and % in what it is given."""
+        seen, title = self.folder / "title.txt", 'a" & echo x > stolen.txt & "%PATH% \u00e9'
+        script = self.folder / "tool.py"
+        script.write_text(f"import sys; open({str(seen)!r}, 'w', encoding='utf-8').write(sys.argv[1]); print('https://example.invalid/pr/1')", encoding="utf-8")
+        command = [PY, str(script), "{title}"]
+        if WINDOWS:
+            wrapper = self.folder / "tool.cmd"
+            wrapper.write_text(f'@"{PY}" "{script}" %*\n')
+            command = [str(wrapper), "{title}"]
+        n, w = self.ado.add(title=title), self.worker(open_pr=command)
+        w.claim(n)
+        w.run(n)
+        w.report(n)
+        self.assertEqual(list(self.folder.rglob("stolen.txt")), [])
+        said = seen.read_text(encoding="utf-8")
+        self.assertTrue(said.startswith(f"Card {n}: a"), said)
+        self.assertEqual(said == f"Card {n}: {title}", not WINDOWS)
+
+    @unittest.skipUnless(WINDOWS, "only Windows looks in the current folder")
+    def test_a_program_in_the_repository_is_not_started_for_one_on_path(self):
+        from ado_board_agent.windows import program
+        (self.root / "git.exe").write_bytes(b"")
+        (self.root / "only-here.cmd").write_bytes(b"")
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(self.root)
+        self.assertNotEqual(Path(program("git")).parent, self.root)
+        self.assertEqual(run_command(["only-here"], self.root, 1)[0], 127)
+        self.assertEqual(run_command([".\\only-here"], self.root, 1)[0], 0)
+
+    def test_a_token_file_from_a_windows_editor(self):
+        file = self.folder / "token"
+        with mock.patch.dict(os.environ, {"ADO_TOKEN": "", "ADO_TOKEN_FILE": str(file)}):
+            file.write_text("sekret\n", encoding="utf-8-sig")
+            self.assertEqual(read_token(), "sekret")
+            file.write_text("sekret\n", encoding="utf-16")
+            with self.assertRaisesRegex(ApiError, "UTF-8"):
+                read_token()
 
 
 class TestWatchRecovers(Case):
@@ -588,6 +663,30 @@ class TestProcesses(Case):
         self.assertLess(time.time() - started, 4)
 
 
+    def test_ctrl_c_ends_the_command_and_its_children(self):
+        started, late = self.folder / "started.txt", self.folder / "late.txt"
+        child = (f"import signal, time, pathlib; signal.signal(signal.SIGINT, signal.SIG_IGN); pathlib.Path({str(started)!r}).touch(); "
+                 f"time.sleep(4); pathlib.Path({str(late)!r}).touch()")
+        agent = f"import signal, subprocess, sys; signal.signal(signal.SIGINT, signal.SIG_IGN); subprocess.run([sys.executable, '-c', {child!r}])"
+        code = f"from ado_board_agent.work import run_command; run_command([{PY!r}, '-c', {agent!r}], '.', 1)"
+        options = {"creationflags": subprocess.CREATE_NEW_CONSOLE} if WINDOWS else {
+            "preexec_fn": lambda: signal.signal(signal.SIGINT, signal.SIG_DFL)}
+        p = subprocess.Popen([PY, "-c", code], cwd=ROOT, stderr=subprocess.DEVNULL, **options)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        limit = time.monotonic() + 20
+        while not started.exists() and time.monotonic() < limit:
+            time.sleep(0.05)
+        self.assertTrue(started.exists())
+        if WINDOWS:  # Ctrl-C goes to everything on a console, so another process joins that console and sends it
+            subprocess.run([PY, "-c", CTRL_C, str(p.pid)], check=True, timeout=30)
+        else:
+            p.send_signal(signal.SIGINT)
+        self.assertNotEqual(p.wait(3), 0)
+        time.sleep(4)
+        self.assertFalse(late.exists())
+
+
 class TestCli(Case):
     def call(self, *args):
         out, err = io.StringIO(), io.StringIO()
@@ -627,6 +726,13 @@ class TestCli(Case):
             code, out, _ = self.call("watch", "--json")
         self.assertEqual(code, 130)
         self.assertEqual([json.loads(line) for line in out.splitlines()], [{"error": "no network", "exit": 1}, {"done": []}])
+
+    def test_a_title_that_the_terminal_cannot_show_does_not_stop_a_claim(self):
+        self.worker()
+        n = self.ado.add(title="caf\u00e9 \u2192")
+        env = dict(os.environ, PYTHONIOENCODING="ascii", PYTHONPATH=str(ROOT))
+        p = subprocess.run([PY, "-m", "ado_board_agent", "claim", str(n)], cwd=self.root, env=env, capture_output=True)
+        self.assertEqual((p.returncode, b"caf\\xe9" in p.stdout), (0, True), p.stderr)
 
     def test_a_wrong_setting_is_named(self):
         (self.root / ".ado-board-agent.json").write_text('{"organisation": "x"}')
