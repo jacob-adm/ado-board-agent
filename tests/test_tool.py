@@ -595,13 +595,14 @@ class TestSafety(Case):
     def test_a_program_in_the_repository_is_not_started_for_one_on_path(self):
         from ado_board_agent.windows import program
         (self.root / "git.exe").write_bytes(b"")
-        (self.root / "only-here.cmd").write_bytes(b"")
+        (self.root / "only-here.cmd").write_bytes(b"@echo started\r\n")
         here = os.getcwd()
         self.addCleanup(os.chdir, here)
         os.chdir(self.root)
         self.assertNotEqual(Path(program("git")).parent, self.root)
         self.assertEqual(run_command(["only-here"], self.root, 1)[0], 127)
-        self.assertEqual(run_command([".\\only-here"], self.root, 1)[0], 0)
+        code, output = run_command([".\\only-here"], self.root, 1)
+        self.assertEqual((code, output.strip()), (0, "started"))
 
     def test_a_token_file_from_a_windows_editor(self):
         file = self.folder / "token"
