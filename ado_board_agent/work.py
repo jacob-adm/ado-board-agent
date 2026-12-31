@@ -12,6 +12,23 @@ from pathlib import Path
 
 from .api import ApiError, Conflict
 
+if os.name == "nt":
+    from .windows import program, short_name, start
+else:
+    def program(name, cwd=None):
+        return name
+
+    def start(command, cwd, **options):
+        """(process, function that ends it and what it has left running in its process group)."""
+        p = subprocess.Popen(command, cwd=cwd, start_new_session=True, **options)
+
+        def end():
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):  # nothing is left in the group
+                pass
+        return p, end
+
 CONFIG = ".ado-board-agent.json"
 DEFAULTS = {"organization": "", "project": "", "base": "main", "ready_tag": "ready", "claimed_tag": "agent-working",
             "blocked_tag": "agent-blocked", "agent": [], "agent_minutes": 30, "checks": [], "check_minutes": 10,
@@ -32,7 +49,7 @@ NOTHING, NOT_DONE = 3, 4
 
 def load_config(root):
     try:
-        given = json.loads((Path(root) / CONFIG).read_text())
+        given = json.loads((Path(root) / CONFIG).read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         raise Stop(f"no {CONFIG} in {root}") from None
     except ValueError as e:
@@ -63,29 +80,46 @@ def without_secrets():
 
 
 def run_command(command, cwd, minutes, stdin=""):
-    """(exit code, output). Runs without the Azure DevOps token. What the command leaves running in its process
-    group is ended with it. A command that runs too long gets the code 124."""
+    """(exit code, output). Runs without the Azure DevOps token. What the command leaves running is ended
+    with it: on Windows everything, elsewhere what is still in its process group. A command that runs too long gets the code 124."""
     # Files, not pipes: a process that outlives the command would keep a pipe open.
-    with tempfile.TemporaryFile("w+", encoding="utf-8") as task, tempfile.TemporaryFile() as out:
+    with tempfile.TemporaryFile("w+", encoding="utf-8", newline="\n") as task, tempfile.TemporaryFile() as out:
         task.write(stdin)
         task.seek(0)
         try:
-            p = subprocess.Popen(command, cwd=cwd, env=without_secrets(), stdin=task, stdout=out,
-                                 stderr=subprocess.STDOUT, start_new_session=True)
+            p, end = start(command, cwd, env=without_secrets(), stdin=task, stdout=out, stderr=subprocess.STDOUT)
         except OSError as e:
             return 127, f"cannot start {command[0]}: {e.strerror}"
+        code, note, limit = None, "", time.monotonic() + minutes * 60
         try:
-            code, note = p.wait(timeout=minutes * 60), ""
-        except subprocess.TimeoutExpired:
-            code, note = 124, f"\nended after {minutes} minutes"
+            while code is None:
+                try:  # in short turns: Windows does not pass on Ctrl-C during a wait
+                    code = p.wait(timeout=max(0, min(0.5, limit - time.monotonic())))
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() >= limit:
+                        code, note = 124, f"\nended after {minutes} minutes"
         finally:
-            try:
-                os.killpg(p.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):  # nothing is left in the group
-                pass
+            end()
             p.wait()
         out.seek(0)
         return code, out.read().decode("utf-8", errors="replace") + note
+
+
+def folder_pattern(folder):
+    """A regular expression for a folder of this machine in the output of a program."""
+    if os.name == "nt":
+        # One folder can be written as C:\work, C:/work, C:\\work (in JSON) and /c/work (in the shell of Git).
+        # Any part can be in its short form, and letters outside ASCII can be escaped or garbled in the output.
+        names, parts = re.split(r"[\\/]+", folder), []
+        for i, name in enumerate(names):
+            forms = {name, short_name("\\".join(names[:i + 1]))} if i and name else {name}
+            parts.append("(?:" + "|".join(re.sub(r"[^\x00-\x7f]+", lambda m: (
+                r"(?:\\+(?:u[0-9a-f]{4}|x[0-9a-f]{2})|[^\\/\r\n]){1,%d}" % (4 * len(m.group()))), re.escape(form)) for form in sorted(forms)) + ")")
+        if folder[1:2] == ":":
+            parts[0] = f"(?:{folder[0]}:|/{folder[0]})"
+        return "(?i:" + r"[\\/]+".join(parts) + ")"
+    # A single folder such as /app is private to nobody and may be a part of a relative path or a link.
+    return (r"(?<![\w.~-])(?<!:/)" if folder.count("/") == 1 else "") + re.escape(folder)
 
 
 class Worker:
@@ -104,14 +138,14 @@ class Worker:
             args = ("-c", f"core.hooksPath={os.devnull}", *args)
             env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=f"http.{self.boards.url}/.extraheader",
                        GIT_CONFIG_VALUE_0="Authorization: " + self.boards.auth())
-        p = subprocess.run(["git", *args], cwd=cwd or self.root, env=env, capture_output=True, text=True, errors="replace")
+        p = subprocess.run([program("git"), *args], cwd=cwd or self.root, env=env, capture_output=True, encoding="utf-8", errors="replace")
         if p.returncode:
             raise Stop(f"git {next(a for a in args if a != '-c' and not a.startswith('core.'))} failed: "
                        + self.public(p.stderr, {"worktree": str(cwd or f"{self.root}-cards")}).strip()[-400:])
         return p.stdout
 
     def origin(self):
-        p = subprocess.run(["git", "remote", "get-url", "origin"], cwd=self.root, capture_output=True, text=True)
+        p = subprocess.run([program("git"), "remote", "get-url", "origin"], cwd=self.root, capture_output=True, encoding="utf-8", errors="replace")
         return p.stdout.strip()
 
     def azure_repo(self):
@@ -152,9 +186,7 @@ class Worker:
         folders = [(record["worktree"], "[worktree]"), (str(self.root), "[repository]")]
         folders += [(str(home), "~") for home in (Path.home().resolve(), Path.home()) if len(home.parts) > 1]
         for folder, name in folders:
-            # A single folder such as /app is private to nobody and may be a part of a relative path or a link.
-            before = r"(?<![\w.~-])(?<!:/)" if folder.count("/") == 1 else ""
-            text = re.sub(before + re.escape(folder) + r"(?![\w-]|\.\w)", lambda m, name=name: name, text)
+            text = re.sub(folder_pattern(folder) + r"(?![\w-]|\.\w)", lambda m, name=name: name, text)
         return text
 
     # What this clone knows about a card
@@ -341,6 +373,13 @@ class Worker:
         return {"id": card["id"], "reported": True, "commit": commit, "pull_request": pr["url"]}
 
     def fill(self, command, record, title=""):
+        if os.name == "nt" and title:
+            try:
+                if program(command[0], record["worktree"]).lower().endswith((".cmd", ".bat")):
+                    # Windows runs these through a shell, and the title is text from the card.
+                    title = re.sub(r"[^\w .,:;#/+-]", " ", title)
+            except OSError:  # named when the command is started
+                pass
         values = {"{branch}": record["branch"], "{base}": self.config["base"], "{title}": title, "{commit}": record.get("commit", "")}
         return [re.sub(r"\{(?:branch|base|title|commit)\}", lambda m: values[m.group()], word) for word in command]
 

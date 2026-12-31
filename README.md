@@ -29,7 +29,7 @@ Both were recorded against the test server in this repository, with a scripted a
 
 ## Requirements
 
-- Python 3.9 or later on macOS or Linux, and git. No other packages.
+- Python 3.9 or later on macOS, Linux or Windows, and git. No other packages.
 - An Azure DevOps project, and a personal access token with **Work Items: Read & write**. For code in Azure Repos, also **Code: Read & write**.
 - A coding agent that reads its task from standard input, for example `claude -p` or `codex exec -`.
 
@@ -51,7 +51,7 @@ python3 -m venv .venv
 .venv/bin/pip install .
 ```
 
-The command is then `.venv/bin/ado-board-agent`.
+The command is then `.venv/bin/ado-board-agent`. On Windows, write `python` for `python3` and `.venv\Scripts` for `.venv/bin`, here and below.
 
 ## How it works
 
@@ -98,11 +98,13 @@ ado-board-agent watch --once --dry-run
 ado-board-agent watch --once
 ```
 
+In Windows PowerShell the first two lines are `C:\path\to\.venv\Scripts\Activate.ps1` and `$env:ADO_TOKEN_FILE = "C:\path\to\token"`.
+
 For code on another host, add the commands that open a pull request and tell whether it is merged. For GitHub:
 
 ```json
   "open_pr": ["gh", "pr", "create", "--head", "{branch}", "--base", "{base}", "--title", "{title}", "--body-file", "-"],
-  "merged": ["sh", "-c", "test -n \"$(gh pr view '{branch}' --json mergedAt --jq '.mergedAt // empty')\""]
+  "merged": ["gh", "pr", "view", "{branch}", "--json", "mergedAt", "--jq", ".mergedAt // error(\"not merged\")"]
 ```
 
 ## Documentation

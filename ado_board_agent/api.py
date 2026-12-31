@@ -31,9 +31,11 @@ def read_token():
     path = os.environ.get("ADO_TOKEN_FILE", "").strip()
     if not token and path:
         try:
-            token = Path(path).expanduser().read_text().strip()
+            token = Path(path).expanduser().read_text(encoding="utf-8-sig").strip()
         except OSError as e:
             raise ApiError(f"cannot read ADO_TOKEN_FILE: {e.strerror}") from None
+        except ValueError:  # such as a file that was written with > in Windows PowerShell
+            raise ApiError("cannot read ADO_TOKEN_FILE: it is not saved as UTF-8 text") from None
     if not token:
         raise ApiError("no token: set ADO_TOKEN, or ADO_TOKEN_FILE to a file that holds it")
     return token

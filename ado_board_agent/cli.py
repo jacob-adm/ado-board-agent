@@ -7,7 +7,7 @@ import time
 
 from . import __version__
 from .api import ApiError, Boards, read_token
-from .work import Stop, Worker, load_config
+from .work import Stop, Worker, load_config, program
 
 STEPS = {"claim": "take a ready card; fails if somebody else has it",
          "run": "start your coding agent on a claimed card, in its own worktree",
@@ -32,10 +32,12 @@ def parser():
 
 
 def main(argv=None):
+    if hasattr(sys.stdout, "reconfigure"):  # a title that the terminal cannot show must not stop the command
+        sys.stdout.reconfigure(errors="backslashreplace")
     args = parser().parse_args(argv)
     log = lambda text: print(text, file=sys.stderr, flush=True)  # noqa: E731
     try:
-        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+        top = subprocess.run([program("git"), "rev-parse", "--show-toplevel"], capture_output=True, encoding="utf-8", errors="replace")
         if top.returncode:
             raise Stop("run this inside a git repository")
         root = top.stdout.strip()
