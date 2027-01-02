@@ -13,6 +13,8 @@ A coding agent that works from a board has two problems that the board does not 
 
 The [benchmark](https://github.com/jacob-adm/ado-board-agent/blob/main/docs/benchmark.md) was fixed before any tool was run. The [results](https://github.com/jacob-adm/ado-board-agent/blob/main/docs/benchmark-results.md) say what it does not show.
 
+If you can use GitHub Copilot, or want a platform for a team, see [Other tools](https://github.com/jacob-adm/ado-board-agent/blob/main/docs/other-tools.md) first.
+
 Early version. [Limitations and security](https://github.com/jacob-adm/ado-board-agent/blob/main/docs/limitations-and-security.md) lists what was run on the real service and what was not. Not affiliated with or endorsed by Microsoft.
 
 ## Example output
@@ -114,6 +116,7 @@ For code on another host, add the commands that open a pull request and tell whe
 - [For coding agents](https://github.com/jacob-adm/ado-board-agent/blob/main/docs/AGENTS.md): how an agent should use the commands.
 - [Limitations and security](https://github.com/jacob-adm/ado-board-agent/blob/main/docs/limitations-and-security.md)
 - [Benchmark](https://github.com/jacob-adm/ado-board-agent/blob/main/docs/benchmark.md) and [results](https://github.com/jacob-adm/ado-board-agent/blob/main/docs/benchmark-results.md)
+- [Other tools](https://github.com/jacob-adm/ado-board-agent/blob/main/docs/other-tools.md): the alternatives, and when they are the better choice.
 - [Contributing](https://github.com/jacob-adm/ado-board-agent/blob/main/CONTRIBUTING.md)
 - [Reporting a vulnerability](https://github.com/jacob-adm/ado-board-agent/blob/main/SECURITY.md)
 
